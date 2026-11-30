@@ -1,6 +1,8 @@
 use eframe::egui;
 
 mod agent;
+#[cfg(target_os = "macos")]
+mod crt;
 mod editor;
 mod glass;
 mod markdown;
@@ -46,7 +48,13 @@ fn main() -> eframe::Result {
             viewport,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
+        Box::new(|cc| {
+            #[cfg(target_os = "macos")]
+            if let Some(state) = &cc.wgpu_render_state {
+                crt::install(&cc.egui_ctx, state);
+            }
+            Ok(Box::new(App::new(&cc.egui_ctx)))
+        }),
     )
 }
 
@@ -611,6 +619,8 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_os = "macos")]
+        crt::configure(&ctx, self.settings.crt, self.clear_color(&ui.style().visuals));
         let glass = self.settings.glass != "off";
         let time = if self.settings.glass == "wave" {
             ctx.input(|i| i.time)
@@ -824,6 +834,8 @@ impl eframe::App for App {
                 if self.settings != before {
                     apply(&ctx, &self.settings);
                     self.settings.save();
+                    #[cfg(target_os = "macos")]
+                    crt::configure(&ctx, self.settings.crt, self.clear_color(&ui.style().visuals));
                 }
                 return;
             }

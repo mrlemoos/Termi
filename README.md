@@ -31,6 +31,8 @@ Agent notifications use Termi's name and icon. macOS asks for permission when Te
 
 Glass mode supports wave or still light. In settings, glass opacity ranges from 0.0 clear to 1.0 solid; ←→ adjusts by 0.01. The default is 0.86.
 
+On macOS, settings includes a CRT filter with curved edges, scanlines, phosphor glow, slight colour fringing and a vignette. The picture sits inside a curved black border; pointer positions follow the distortion. It starts off; space or ←→ toggles it immediately. The choice is saved as `crt=true` or `crt=false`. Glass keeps its transparency inside the picture. CRT uses one extra GPU render pass while enabled, with no animation or continuous repaint. The texture pass follows [Rio's filtering approach](https://rioterm.com/docs/features/retroarch-shaders), using a built-in WGSL shader rather than RetroArch presets.
+
 The first launch asks whether Termi opens on a clean slate or picks up the last close. ⌘, changes that later, on the row `when termi opens`. Pick up reopens each tab in its directory, with the same splits, and continues a claude, codex, grok, or cursor session that was in front. The layout is `~/.config/termi/session`.
 
 ### Editor

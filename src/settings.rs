@@ -9,6 +9,8 @@ use crate::term::{self, background, foreground};
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
+    #[cfg(target_os = "macos")]
+    pub crt: bool,
     pub notifications: bool,
     pub glass: String,
     pub glass_opacity: f32,
@@ -26,6 +28,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            #[cfg(target_os = "macos")]
+            crt: false,
             glass: "off".into(),
             glass_opacity: 0.86,
             notifications: true,
@@ -69,7 +73,7 @@ const SF_MONO_BOLD: &str =
     "/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts/SF-Mono-Bold.otf";
 
 /// (key, label). Add a field, a row here and an arm in `get`/`set`/`step` to add an option.
-const ROWS: [(&str, &str); 8] = [
+const ROWS: &[(&str, &str)] = &[
     (
         "notifications",
         "notify when an agent finishes or needs you",
@@ -81,6 +85,8 @@ const ROWS: [(&str, &str); 8] = [
     ("glass", "translucent light"),
     ("glass_opacity", "glass opacity (0 clear, 1 solid)"),
     ("resume", "when termi opens"),
+    #[cfg(target_os = "macos")]
+    ("crt", "CRT filter"),
 ];
 
 impl Settings {
@@ -93,6 +99,8 @@ impl Settings {
             4 => self.shell.clone(),
             5 => self.glass.clone(),
             6 => self.glass_opacity.to_string(),
+            #[cfg(target_os = "macos")]
+            8 => self.crt.to_string(),
             _ => match self.resume {
                 Some(true) => "true".into(),
                 Some(false) => "false".into(),
@@ -123,6 +131,12 @@ impl Settings {
             7 => match v {
                 "true" => self.resume = Some(true),
                 "false" => self.resume = Some(false),
+                _ => {}
+            },
+            #[cfg(target_os = "macos")]
+            8 => match v {
+                "true" => self.crt = true,
+                "false" => self.crt = false,
                 _ => {}
             },
             _ => {}
@@ -158,6 +172,8 @@ impl Settings {
                 &(((self.glass_opacity * 100.0).round() + d as f32) / 100.0).to_string(),
             ),
             7 => self.resume = Some(!self.resume.unwrap_or(false)),
+            #[cfg(target_os = "macos")]
+            8 => self.crt = !self.crt,
             _ => {
                 let opts = Settings::options(row);
                 if opts.is_empty() {
@@ -172,6 +188,10 @@ impl Settings {
     /// How a row's value reads on screen.
     fn shown(&self, row: usize) -> String {
         match (row, self.get(row).as_str()) {
+            #[cfg(target_os = "macos")]
+            (8, "true") => "[x]".into(),
+            #[cfg(target_os = "macos")]
+            (8, _) => "[ ]".into(),
             (0, "true") => "[x]".into(),
             (0, _) => "[ ]".into(),
             (6, _) => format!("‹ {:.2} ›", self.glass_opacity),
@@ -309,8 +329,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn crt_is_platform_specific() {
+        #[cfg(target_os = "macos")]
+        {
+            let mut s = Settings::parse("crt=invalid");
+            assert!(!s.crt);
+            let row = ROWS.iter().position(|(key, _)| *key == "crt").unwrap();
+            s.step(row, 1);
+            assert!(s.crt);
+            assert_eq!(s.shown(row), "[x]");
+            assert_eq!(Settings::parse(&s.serialize()), s);
+            s.step(row, -1);
+            assert!(!s.crt);
+            assert!(!Settings::parse("crt=false").crt);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(!ROWS.iter().any(|(key, _)| *key == "crt"));
+            assert_eq!(Settings::parse("crt=true"), Settings::default());
+            assert!(!Settings::default().serialize().contains("crt="));
+        }
+    }
+
+    #[test]
     fn roundtrip() {
         let s = Settings {
+            #[cfg(target_os = "macos")]
+            crt: false,
             glass: "wave".into(),
             glass_opacity: 0.86,
             notifications: false,
@@ -322,7 +367,14 @@ mod tests {
         };
         assert_eq!(
             s.serialize(),
-            "notifications=false\nfont_size=18\nfont=Menlo\ntheme=gruvbox\nshell=/bin/bash\nglass=wave\nglass_opacity=0.86\nresume=true\n"
+            format!(
+                "notifications=false\nfont_size=18\nfont=Menlo\ntheme=gruvbox\nshell=/bin/bash\nglass=wave\nglass_opacity=0.86\nresume=true\n{}",
+                if cfg!(target_os = "macos") {
+                    "crt=false\n"
+                } else {
+                    ""
+                }
+            )
         );
         assert_eq!(Settings::parse("resume=maybe\n").resume, None);
         assert_eq!(Settings::parse("resume=false\n").resume, Some(false));
