@@ -10,6 +10,8 @@ use crate::term::{self, background, foreground};
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     #[cfg(target_os = "macos")]
+    pub companion: bool,
+    #[cfg(target_os = "macos")]
     pub crt: bool,
     pub notifications: bool,
     pub glass: String,
@@ -28,6 +30,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            #[cfg(target_os = "macos")]
+            companion: true,
             #[cfg(target_os = "macos")]
             crt: false,
             glass: "off".into(),
@@ -87,6 +91,8 @@ const ROWS: &[(&str, &str)] = &[
     ("resume", "when termi opens"),
     #[cfg(target_os = "macos")]
     ("crt", "CRT filter"),
+    #[cfg(target_os = "macos")]
+    ("companion", "music and caffeinate companion"),
 ];
 
 impl Settings {
@@ -101,6 +107,8 @@ impl Settings {
             6 => self.glass_opacity.to_string(),
             #[cfg(target_os = "macos")]
             8 => self.crt.to_string(),
+            #[cfg(target_os = "macos")]
+            9 => self.companion.to_string(),
             _ => match self.resume {
                 Some(true) => "true".into(),
                 Some(false) => "false".into(),
@@ -139,6 +147,12 @@ impl Settings {
                 "false" => self.crt = false,
                 _ => {}
             },
+            #[cfg(target_os = "macos")]
+            9 => match v {
+                "true" => self.companion = true,
+                "false" => self.companion = false,
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -174,6 +188,8 @@ impl Settings {
             7 => self.resume = Some(!self.resume.unwrap_or(false)),
             #[cfg(target_os = "macos")]
             8 => self.crt = !self.crt,
+            #[cfg(target_os = "macos")]
+            9 => self.companion = !self.companion,
             _ => {
                 let opts = Settings::options(row);
                 if opts.is_empty() {
@@ -189,9 +205,9 @@ impl Settings {
     fn shown(&self, row: usize) -> String {
         match (row, self.get(row).as_str()) {
             #[cfg(target_os = "macos")]
-            (8, "true") => "[x]".into(),
+            (8 | 9, "true") => "[x]".into(),
             #[cfg(target_os = "macos")]
-            (8, _) => "[ ]".into(),
+            (8 | 9, _) => "[ ]".into(),
             (0, "true") => "[x]".into(),
             (0, _) => "[ ]".into(),
             (6, _) => format!("‹ {:.2} ›", self.glass_opacity),
@@ -355,6 +371,8 @@ mod tests {
     fn roundtrip() {
         let s = Settings {
             #[cfg(target_os = "macos")]
+            companion: true,
+            #[cfg(target_os = "macos")]
             crt: false,
             glass: "wave".into(),
             glass_opacity: 0.86,
@@ -370,7 +388,7 @@ mod tests {
             format!(
                 "notifications=false\nfont_size=18\nfont=Menlo\ntheme=gruvbox\nshell=/bin/bash\nglass=wave\nglass_opacity=0.86\nresume=true\n{}",
                 if cfg!(target_os = "macos") {
-                    "crt=false\n"
+                    "crt=false\ncompanion=true\n"
                 } else {
                     ""
                 }
@@ -394,6 +412,18 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn companion_can_be_disabled_and_restored() {
+        let mut settings = Settings::parse("companion=false");
+        assert!(!settings.companion);
+        assert!(!Settings::parse(&settings.serialize()).companion);
+        let row = ROWS.iter().position(|(key, _)| *key == "companion").unwrap();
+        settings.step(row, 1);
+        assert!(settings.companion);
+        assert!(Settings::parse("companion=invalid").companion);
     }
 
     #[test]

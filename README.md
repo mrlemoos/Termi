@@ -31,6 +31,18 @@ Agent notifications use Termi's name and icon. macOS asks for permission when Te
 
 Glass mode supports wave or still light. In settings, glass opacity ranges from 0.0 clear to 1.0 solid; ←→ adjusts by 0.01. The default is 0.86.
 
+### Music and keep awake
+
+A floating companion sits below the menu bar, across apps and Spaces. Hover to expand it; the pin keeps it open. It uses native Liquid Glass on macOS 26 or later, with a blurred material on older systems, SF Symbols for controls, terminal typography, album artwork and a moving wash of artwork colours. Reduce Motion stops the animation and makes expansion immediate.
+
+Choose `connect music` once to follow Apple Music or Spotify. macOS may ask for Automation permission. If both play, the companion keeps following its current player until that player pauses or closes. Previous, play/pause and next control that player. Other players are not supported yet. Playback stays local; Spotify artwork downloads directly from the artwork URL supplied by Spotify.
+
+With `translucent light` set to `wave`, Termi uses the playing album's colours. Paused playback, missing artwork or an unavailable player restores the existing gradient. Still and off modes keep their existing appearance.
+
+`caffeinate` keeps the Mac and display awake. Choose the coffee cup, `25m`, `1h` or `2h`; the power button restores normal sleep. Timed sessions show the remaining time. Assertions end when the companion or Termi exits, and never resume automatically. This does not prevent lid-close sleep.
+
+The close button hides the companion until Termi restarts. To reopen it, toggle `music and caffeinate companion` off and on in ⌘,. That setting also disables the companion persistently.
+
 On macOS, settings includes a CRT filter with curved edges, scanlines, phosphor glow, slight colour fringing and a vignette. The picture sits inside a curved black border; pointer positions follow the distortion. It starts off; space or ←→ toggles it immediately. The choice is saved as `crt=true` or `crt=false`. Glass keeps its transparency inside the picture. CRT uses one extra GPU render pass while enabled, with no animation or continuous repaint. The texture pass follows [Rio's filtering approach](https://rioterm.com/docs/features/retroarch-shaders), using a built-in WGSL shader rather than RetroArch presets.
 
 The first launch asks whether Termi opens on a clean slate or picks up the last close. ⌘, changes that later, on the row `when termi opens`. Pick up reopens each tab in its directory, with the same splits, and continues a claude, codex, grok, or cursor session that was in front. The layout is `~/.config/termi/session`.
@@ -72,6 +84,7 @@ Claude Code example (`~/.claude/settings.json`):
 ## Build
 
 - Dev: `cargo run`
+- Companion development: `bun install --frozen-lockfile`, `bun run typecheck`, `bun run companion:test`, `bun run companion:build`. The generated JavaScript is committed and embedded in the Rust binary, so installed apps and `cargo run` need no JavaScript runtime. Rebuild it after changing companion TypeScript. `bun run companion:smoke` checks AppKit artwork extraction, button actions and caffeinate start/stop on a logged-in macOS desktop.
 - Release: every push to `main` runs tests and builds an Apple Silicon app, publishes `Termi.zip` to a GitHub production release, and commits its version and SHA-256 to `Casks/termi.rb`. The version uses Cargo's major/minor and adds the workflow run number to its patch. The cask update uses GitHub's token, so it does not trigger another release. Failed runs can be rerun from Actions.
 - Local bundle: `sh scripts/bundle.sh` builds `dist/Termi.app` and `dist/Termi.zip`, then updates `Casks/termi.rb`. Set `RELEASE_VERSION` to override the Cargo version.
 - Set `SIGNING_IDENTITY` to your certificate name or SHA-1 to sign the local bundle. Without it, bundles use ad hoc signing. Downloads need a Developer ID Application certificate and notarisation to pass Gatekeeper.

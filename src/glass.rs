@@ -35,7 +35,7 @@ fn light(time: f64) -> Vec2 {
     egui::vec2(0.5 + 0.32 * phase.sin(), 0.5 + 0.24 * (phase * 2.0).sin())
 }
 
-pub fn paint(painter: &egui::Painter, rect: Rect, time: f64, bright: bool, opacity: f32) {
+pub fn paint(painter: &egui::Painter, rect: Rect, time: f64, bright: bool, opacity: f32, palette: Option<[[u8; 3]; 3]>) {
     let centre = light(time);
     let base = if bright { [226.0, 229.0, 239.0] } else { [20.0, 25.0, 39.0] };
     let mut mesh = egui::Mesh::default();
@@ -45,11 +45,23 @@ pub fn paint(painter: &egui::Painter, rect: Rect, time: f64, bright: bool, opaci
             let uv = egui::vec2(x as f32 / STEPS as f32, y as f32 / STEPS as f32);
             let delta = uv - centre;
             let glow = (-8.0 * delta.length_sq()).exp();
-            let tint = [55.0, 43.0, 105.0];
+            let tint = if let Some(colours) = palette {
+                let phase = (time * 0.18) as f32;
+                let mut tint = [0.0; 3];
+                for (i, colour) in colours.iter().enumerate() {
+                    let angle = phase + i as f32 * std::f32::consts::TAU / 3.0;
+                    let centre = egui::vec2(0.5 + 0.32 * angle.sin(), 0.5 + 0.24 * angle.cos());
+                    let weight = (-8.0 * (uv - centre).length_sq()).exp() / 3.0;
+                    for channel in 0..3 {
+                        tint[channel] += colour[channel] as f32 * 0.45 * weight;
+                    }
+                }
+                tint
+            } else { [55.0 * glow, 43.0 * glow, 105.0 * glow] };
             let colour = Color32::from_rgba_unmultiplied(
-                (base[0] + tint[0] * glow) as u8,
-                (base[1] + tint[1] * glow) as u8,
-                (base[2] + tint[2] * glow) as u8,
+                (base[0] + tint[0]) as u8,
+                (base[1] + tint[1]) as u8,
+                (base[2] + tint[2]) as u8,
                 (opacity * 255.0).round() as u8,
             );
             mesh.colored_vertex(Pos2::new(rect.left() + uv.x * rect.width(), rect.top() + uv.y * rect.height()), colour);
@@ -118,12 +130,31 @@ mod tests {
         for (opacity, alpha) in [(0.0, 0), (0.5, 128), (1.0, 255)] {
             let ctx = egui::Context::default();
             let mut output = ctx.run_ui(Default::default(), |ui| {
-                paint(&ui.ctx().layer_painter(egui::LayerId::background()), Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 100.0)), 0.0, false, opacity);
+                paint(&ui.ctx().layer_painter(egui::LayerId::background()), Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 100.0)), 0.0, false, opacity, None);
             });
             let egui::Shape::Mesh(mesh) = &output.shapes[0].shape else { panic!("expected glass mesh") };
             assert!(mesh.vertices.iter().all(|v| v.color.a() == alpha));
             output.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn artwork_light_moves_without_changing_opacity_or_base_channels() {
+        let render = |time| {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                paint(ui.painter(), Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 100.0)),
+                    time, false, 1.0, Some([[255, 0, 0]; 3]));
+            });
+            let egui::Shape::Mesh(mesh) = &output.shapes[0].shape else { panic!("expected glass mesh") };
+            let colours: Vec<_> = mesh.vertices.iter().map(|v| v.color).collect();
+            output.textures_delta.clear();
+            colours
+        };
+        let first = render(0.0);
+        assert!(first.iter().all(|c| c.a() == 255 && c.g() == 25 && c.b() == 39));
+        assert!(first.iter().any(|c| c.r() > 20));
+        assert_ne!(first, render(5.0));
     }
 
     #[test]

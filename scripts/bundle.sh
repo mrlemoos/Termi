@@ -21,6 +21,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>Termi</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Termi reads the current song and album artwork, and controls playback in your music player.</string>
   <key>NSServices</key>
   <array><dict>
     <key>NSMenuItem</key><dict><key>default</key><string>Open in Termi</string></dict>
@@ -33,9 +34,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$APP/Contents/Info.plist"
 if [ -n "${SIGNING_IDENTITY:-}" ]; then
-  codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$APP"
+  codesign --force --options runtime --timestamp --entitlements scripts/automation.entitlements --sign "$SIGNING_IDENTITY" "$APP"
 else
-  codesign --force --sign - "$APP"
+  codesign --force --entitlements scripts/automation.entitlements --sign - "$APP"
 fi
 codesign --verify --strict --verbose=2 "$APP"
 (cd dist && rm -f Termi.zip && zip -qry Termi.zip Termi.app)

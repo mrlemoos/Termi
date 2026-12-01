@@ -2,6 +2,8 @@ use eframe::egui;
 
 mod agent;
 #[cfg(target_os = "macos")]
+mod companion;
+#[cfg(target_os = "macos")]
 mod crt;
 mod editor;
 mod glass;
@@ -79,6 +81,8 @@ struct App {
     lights: Option<bool>,
     #[cfg(target_os = "macos")]
     blur: Option<objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>>,
+    #[cfg(target_os = "macos")]
+    companion: Option<companion::Companion>,
     scroll_acc: f32,
     last_poll: Instant,
     /// Cursor on the first-launch choice.
@@ -111,6 +115,8 @@ impl App {
             session_saved: String::new(),
             #[cfg(target_os = "macos")]
             blur: None,
+            #[cfg(target_os = "macos")]
+            companion: None,
         };
         if app.settings.resume == Some(true) {
             if let Some(snap) = session::load().and_then(|s| session::openable(s, |p| p.is_dir())) {
@@ -620,6 +626,17 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         #[cfg(target_os = "macos")]
+        let music_palette = {
+            if !self.settings.companion {
+                self.companion = None;
+            } else if self.companion.is_none() && !cfg!(test) {
+                self.companion = Some(companion::Companion::start());
+            }
+            self.companion.as_mut().and_then(companion::Companion::palette)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let music_palette = None;
+        #[cfg(target_os = "macos")]
         crt::configure(&ctx, self.settings.crt, self.clear_color(&ui.style().visuals));
         let glass = self.settings.glass != "off";
         let time = if self.settings.glass == "wave" {
@@ -640,6 +657,7 @@ impl eframe::App for App {
                 time,
                 term::theme().light,
                 self.settings.glass_opacity,
+                if self.settings.glass == "wave" { music_palette } else { None },
             );
             if self.settings.glass == "wave" && ctx.input(|i| i.viewport().focused.unwrap_or(true))
             {

@@ -1,0 +1,14 @@
+{
+  "name": "termi-companion",
+  "private": true,
+  "scripts": {
+    "companion:build": "bun run companion/build.ts",
+    "companion:test": "bun test companion/model.test.ts",
+    "companion:smoke": "bun run companion/smoke.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.14",
+    "typescript": "~5.9.3"
+  }
+}
