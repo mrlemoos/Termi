@@ -33,7 +33,9 @@ Glass mode supports wave or still light. In settings, glass opacity ranges from 
 
 ### Music and keep awake
 
-A floating companion sits below the menu bar, across apps and Spaces. Hover to expand it; the pin keeps it open. It uses native Liquid Glass on macOS 26 or later, with a blurred material on older systems, SF Symbols for controls, terminal typography, album artwork and a moving wash of artwork colours. Reduce Motion stops the animation and makes expansion immediate.
+A companion wraps the Mac's camera notch, across apps and Spaces. Its compact form is grey; hover to expand it through a slow fade into native Liquid Glass. Controls sit below the camera housing. The pin keeps it open. Displays without a notch use a top-centred panel. Older systems use a blurred material. It uses SF Pro, SF Symbols, larger album artwork and centred playback controls. Reduce Motion stops the glass animation and makes expansion immediate.
+
+While an agent works, its animated tab avatar and task duration appear to the right of the notch. The timer follows the active working agent, or another running agent when the selected tab is idle. It starts when work is detected, pauses for input and resets when a task finishes. Tab changes preserve each running timer. The avatar uses the same drawing commands and animation clock as the terminal tab.
 
 Choose `connect music` once to follow Apple Music or Spotify. macOS may ask for Automation permission. If both play, the companion keeps following its current player until that player pauses or closes. Previous, play/pause and next control that player. Other players are not supported yet. Playback stays local; Spotify artwork downloads directly from the artwork URL supplied by Spotify.
 

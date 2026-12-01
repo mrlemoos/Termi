@@ -632,7 +632,26 @@ impl eframe::App for App {
             } else if self.companion.is_none() && !cfg!(test) {
                 self.companion = Some(companion::Companion::start());
             }
-            self.companion.as_mut().and_then(companion::Companion::palette)
+            if let Some(companion) = self.companion.as_mut() {
+                let tasks: Vec<_> = self.tabs.iter().filter(|t| t.agent.is_some()).map(|t| (t.id,t.state)).collect();
+                companion.publish_tasks(self.tabs.get(self.active).map(|t| t.id), &tasks);
+                let running = self.tabs.get(self.active).filter(|t| t.agent.is_some() && t.state == State::Working)
+                    .or_else(|| self.tabs.iter().find(|t| t.agent.is_some() && t.state == State::Working));
+                if companion.needs_avatar() {
+                    let wire = running.and_then(|t| t.agent).map(|agent| {
+                        let context = companion.avatar_context();
+                        let mut output = context.run_ui(Default::default(), |ui| {
+                            let (w,h) = if agent.name() == "claude" { (31.68,14.4) } else { (22.0,22.0) };
+                            paint_mascot_at(ui.painter(), Pos2::new((32.0-w)*0.5,(22.0-h)*0.5), w,h,agent,State::Working,false,epoch_ms());
+                        });
+                        let wire = companion::avatar_commands(&output.shapes);
+                        output.textures_delta.clear();
+                        wire
+                    }).unwrap_or_default();
+                    companion.publish_avatar(&wire);
+                }
+                companion.palette()
+            } else { None }
         };
         #[cfg(not(target_os = "macos"))]
         let music_palette = None;
@@ -1443,7 +1462,11 @@ fn paint_mascot(
     state: State,
     done: bool,
 ) {
-    let now = epoch_ms();
+    paint_mascot_at(painter, origin, w, h, a, state, done, epoch_ms());
+}
+
+fn paint_mascot_at(painter: &egui::Painter, origin: Pos2, w: f32, h: f32,
+    a: &dyn agent::Agent, state: State, done: bool, now: usize) {
     let mood = mascot_mood(state, done);
     let frame = if mood == "working" {
         mascot_frame(state, now)
@@ -1596,6 +1619,33 @@ fn paint_grok(painter: &egui::Painter, origin: Pos2, w: f32, h: f32, spin: f32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn companion_uses_the_tab_mascot_and_its_live_animation_phase() {
+        let _theme = term::THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for agent in agent::AGENTS {
+            let render = |now| {
+                let context = egui::Context::default();
+                let mut output = context.run_ui(Default::default(), |ui| {
+                    paint_mascot_at(ui.painter(), Pos2::ZERO, 22.0,22.0,agent,State::Working,false,now);
+                });
+                let wire = companion::avatar_commands(&output.shapes);
+                output.textures_delta.clear();
+                wire
+            };
+            let first = render(0);
+            let second = render(500);
+            assert_ne!(first, second, "{} animation must reach the companion", agent.name());
+            let parsed: serde_json::Value = serde_json::from_str(&second).unwrap();
+            assert!(!parsed["commands"].as_array().unwrap().is_empty());
+            if agent.name() == "codex" {
+                if let Some(path) = std::env::var_os("TERMI_AVATAR_FIXTURE") {
+                    std::fs::write(path, &second).unwrap();
+                }
+            }
+        }
+    }
 
     #[test]
     fn split_lands_beside_the_active_tab() {

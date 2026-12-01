@@ -10,6 +10,10 @@ pub struct Companion {
     directory: PathBuf,
     polled: Instant,
     palette: Option<[[u8; 3]; 3]>,
+    tasks: String,
+    avatar_updated: Instant,
+    avatar_context: eframe::egui::Context,
+    avatar_wire: String,
 }
 
 fn parse_palette(text: &str) -> Option<[[u8; 3]; 3]> {
@@ -39,6 +43,10 @@ impl Companion {
             directory,
             polled: Instant::now(),
             palette: None,
+            tasks: String::new(),
+            avatar_updated: Instant::now() - Duration::from_secs(1),
+            avatar_context: Default::default(),
+            avatar_wire: String::new(),
         };
         let launch = || -> std::io::Result<Child> {
             std::fs::DirBuilder::new()
@@ -79,6 +87,53 @@ impl Companion {
         }
         self.palette
     }
+
+    pub fn publish_tasks(&mut self, active: Option<u64>, tasks: &[(u64, crate::agent::State)]) {
+        use crate::agent::State;
+        let mut wire = format!("active {}\n", active.unwrap_or(0));
+        for (id, state) in tasks {
+            let status = match state { State::Working => "working", State::NeedsInput => "waiting", State::Idle => "idle" };
+            wire.push_str(&format!("{id} {status}\n"));
+        }
+        if wire != self.tasks && self.write_atomic("tasks", &wire).is_ok() { self.tasks = wire; }
+    }
+
+    fn write_atomic(&self, name: &str, data: &str) -> std::io::Result<()> {
+        let pending = self.directory.join(format!("{name}.pending"));
+        std::fs::write(&pending, data)?;
+        std::fs::rename(pending, self.directory.join(name))
+    }
+
+    pub fn needs_avatar(&self) -> bool {
+        self.child.is_some() && self.avatar_updated.elapsed() >= Duration::from_millis(50)
+    }
+
+    pub fn avatar_context(&self) -> eframe::egui::Context { self.avatar_context.clone() }
+
+    pub fn publish_avatar(&mut self, wire: &str) {
+        self.avatar_updated = Instant::now();
+        if wire != self.avatar_wire && self.write_atomic("avatar", wire).is_ok() { self.avatar_wire = wire.to_owned(); }
+    }
+}
+
+/// Drawing commands come directly from the tab painter, including its animation phase.
+pub fn avatar_commands(shapes: &[eframe::egui::epaint::ClippedShape]) -> String {
+    use eframe::egui::Shape;
+    use serde_json::json;
+    let colour = |c: eframe::egui::Color32| c.to_srgba_unmultiplied();
+    let commands: Vec<_> = shapes.iter().filter_map(|s| match &s.shape {
+        Shape::Rect(r) => Some(json!({"kind":"rect","x":r.rect.min.x,"y":r.rect.min.y,
+            "w":r.rect.width(),"h":r.rect.height(),"radius":r.corner_radius.nw,
+            "fill":colour(r.fill),"stroke":colour(r.stroke.color),"lineWidth":r.stroke.width})),
+        Shape::Circle(c) => Some(json!({"kind":"circle","x":c.center.x,"y":c.center.y,"radius":c.radius,
+            "fill":colour(c.fill),"stroke":colour(c.stroke.color),"lineWidth":c.stroke.width})),
+        Shape::LineSegment {points,stroke} => Some(json!({"kind":"line",
+            "points":points.map(|p| [p.x,p.y]),"stroke":colour(stroke.color),"lineWidth":stroke.width})),
+        Shape::Path(p) => Some(json!({"kind":"path","points":p.points.iter().map(|p| [p.x,p.y]).collect::<Vec<_>>(),
+            "fill":colour(p.fill)})),
+        _ => None,
+    }).collect();
+    json!({"width":32,"height":22,"commands":commands}).to_string()
 }
 
 impl Drop for Companion {
