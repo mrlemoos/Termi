@@ -11,6 +11,11 @@ export type Track = {
 
 export const defaultPalette: Palette = [[75, 68, 144], [42, 84, 105], [104, 57, 97]];
 
+export function musicPresentation(track: Track | undefined, artwork: boolean) {
+  const visible = track?.playing === true;
+  return { visible, artworkVisible: visible && artwork };
+}
+
 export function startsExpanded(argv: string[]): boolean {
   return argv.includes('--expanded');
 }

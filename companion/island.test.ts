@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { advanceReveal, islandAnchor, islandGeometry, type Display } from './island';
+import { advanceReveal, agentStatusLayout, islandAnchor, islandGeometry, type Display } from './island';
 
 const builtIn: Display = {
   frame: { x: 0, y: 0, width: 1800, height: 1169 },
@@ -36,14 +36,51 @@ test('compact island straddles the camera and expanded controls sit below it', (
   expect(expanded.greyOpacity).toBe(0);
 });
 
-test('grey fades gradually into glass, reverses continuously, and respects reduced motion', () => {
+test('material fades independently, reverses continuously, and respects reduced motion', () => {
   let state = { value: 0, velocity: 0 };
-  for (let i = 0; i < 9; i++) state = advanceReveal(state, true, 1 / 30, false);
+  for (let i = 0; i < 9; i++) state = advanceReveal(state, true, 1 / 30, false, 7);
   expect(state.value).toBeGreaterThan(0.5);
   expect(state.value).toBeLessThan(0.8);
-  const reversed = advanceReveal(state, false, 1 / 30, false);
+  const reversed = advanceReveal(state, false, 1 / 30, false, 7);
   expect(Math.abs(reversed.value - state.value)).toBeLessThan(0.1);
   for (let i = 0; i < 60; i++) state = advanceReveal(state, true, 1 / 30, false);
   expect(state.value).toBe(1);
   expect(advanceReveal(state, false, 1 / 30, true)).toEqual({ value: 0, velocity: 0 });
+});
+
+test('idle hides wings and music-free expansion leaves no empty music section', () => {
+  const anchor = islandAnchor(builtIn);
+  expect(islandGeometry(anchor, 0, { activity: false }).width).toBe(220);
+  expect(islandGeometry(anchor, 0, { activity: false }).height).toBe(38);
+  expect(islandGeometry(anchor, 1, { music: false }).height).toBe(132);
+});
+
+test('hover geometry reaches 90 percent within 220 milliseconds', () => {
+  let state = { value: 0, velocity: 0 };
+  for (let frame = 0; frame < 13; frame++) state = advanceReveal(state, true, 1 / 60, false);
+  expect(state.value).toBeGreaterThan(0.9);
+});
+
+test('hour-long timers fit beside avatars, above expanded controls on displays without a notch', () => {
+  const anchor = { centre: 1680, top: 1852, notchHeight: 0, notchWidth: 0 };
+  for (const measuredWidth of [32, 49, 63, 77]) {
+    const required = agentStatusLayout(300, measuredWidth, 0, 0).requiredWing;
+    const compactGeometry = islandGeometry(anchor, 0, { music: false, activity: true, statusWidth: required });
+    const compact = agentStatusLayout(compactGeometry.width, measuredWidth, 0, 0);
+    expect(compact.avatarX).toBeGreaterThanOrEqual(12);
+    expect(compact.timerWidth).toBeGreaterThan(measuredWidth);
+    expect(compact.avatarX + 32).toBeLessThan(compact.timerX);
+    expect(compact.timerX + compact.timerWidth).toBeLessThan(compactGeometry.width);
+    const geometry = islandGeometry(anchor, 1, { statusHeight: 26 });
+    const expanded = agentStatusLayout(geometry.width, measuredWidth, 0, 1);
+    expect(expanded.top + 22).toBeLessThanOrEqual(geometry.contentTop);
+  }
+});
+
+test('wider timers stay clear of a real camera cutout', () => {
+  const anchor = islandAnchor(builtIn);
+  const measured = agentStatusLayout(388, 77, 38, 0);
+  const geometry = islandGeometry(anchor, 0, { statusWidth: measured.requiredWing });
+  const status = agentStatusLayout(geometry.width, 77, 38, 0);
+  expect(status.avatarX).toBeGreaterThanOrEqual(geometry.width / 2 + anchor.notchWidth / 2);
 });

@@ -12,13 +12,21 @@ try {
   await writeFile(join(directory, 'tasks'), 'active 1\n1 working\n');
   const child = Bun.spawn(['/usr/bin/osascript', '-l', 'JavaScript',
     resolve('companion/generated/companion.js'), directory, String(process.pid),
-    '--preview', '--expanded', '--self-test', '--test-agent', `--artwork=${resolve('assets/termi-icon.png')}`],
+    '--preview', '--expanded', '--self-test', '--test-agent', '--task-age=3661', `--artwork=${resolve('assets/termi-icon.png')}`],
   { stdout: 'inherit', stderr: 'inherit' });
   const timeout = setTimeout(() => child.kill(), 15_000);
   const code = await child.exited;
   clearTimeout(timeout);
   if (code !== 0) throw new Error(`Native smoke test exited ${code}`);
   console.log(await readFile(join(directory, 'smoke-test'), 'utf8'));
+  const idle = Bun.spawn(['/usr/bin/osascript', '-l', 'JavaScript',
+    resolve('companion/generated/companion.js'), directory, String(process.pid),
+    '--preview', '--expanded', '--self-test', '--self-test-no-music'], { stdout: 'inherit', stderr: 'inherit' });
+  const idleTimeout = setTimeout(() => idle.kill(), 15_000);
+  const idleCode = await idle.exited;
+  clearTimeout(idleTimeout);
+  if (idleCode !== 0) throw new Error(`Empty playback smoke test exited ${idleCode}`);
+  console.log('empty playback: no music controls, artwork or placeholder');
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

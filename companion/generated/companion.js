@@ -45,6 +45,10 @@
 
   // companion/model.ts
   var defaultPalette = [[75, 68, 144], [42, 84, 105], [104, 57, 97]];
+  function musicPresentation(track, artwork) {
+    const visible = track?.playing === true;
+    return { visible, artworkVisible: visible && artwork };
+  }
   function startsExpanded(argv) {
     return argv.includes("--expanded");
   }
@@ -148,29 +152,39 @@
       notchWidth: 0
     };
   }
-  function islandGeometry(anchor, reveal) {
+  function islandGeometry(anchor, reveal, options = {}) {
     const progress = Math.max(0, Math.min(1, reveal));
-    const compactWidth = anchor.notchWidth ? anchor.notchWidth + 168 : 300;
-    const compactHeight = anchor.notchHeight ? anchor.notchHeight + 4 : 44;
+    const compactWidth = anchor.notchWidth ? anchor.notchWidth + (options.activity === false ? 0 : Math.max(84, options.statusWidth ?? 0) * 2) : options.music === false ? options.activity === false ? 72 : Math.max(112, (options.statusWidth ?? 0) + 24) : 300;
+    const compactHeight = anchor.notchHeight ? anchor.notchHeight + (options.activity === false ? 0 : 4) : 44;
     const expandedWidth = Math.max(352, compactWidth);
     const width = compactWidth + (expandedWidth - compactWidth) * progress;
-    const height = compactHeight + (196 + anchor.notchHeight - compactHeight) * progress;
+    const expandedInset = anchor.notchHeight || options.statusHeight || 0;
+    const height = compactHeight + ((options.music === false ? 94 : 196) + expandedInset - compactHeight) * progress;
     return {
       x: anchor.centre - width / 2,
       y: anchor.top - height,
       width,
       height,
-      contentTop: anchor.notchHeight,
+      contentTop: anchor.notchHeight || expandedInset * progress,
       greyOpacity: 1 - progress,
       glassOpacity: progress
     };
   }
-  function advanceReveal(state, expanded, seconds, reduced) {
+  function agentStatusLayout(width, measuredTextWidth, notchHeight, reveal) {
+    const timerWidth = Math.max(44, Math.ceil(measuredTextWidth) + 4);
+    return {
+      timerWidth,
+      timerX: width - 6 - timerWidth,
+      avatarX: width - 6 - timerWidth - 33,
+      top: notchHeight > 0 ? (notchHeight - 18) / 2 : 13 - 9 * reveal,
+      requiredWing: timerWidth + 39
+    };
+  }
+  function advanceReveal(state, expanded, seconds, reduced, omega = 20) {
     const target = expanded ? 1 : 0;
     if (reduced)
       return { value: target, velocity: 0 };
-    const omega = 7;
-    const dt = Math.max(0, Math.min(seconds, 0.1));
+    const dt = Math.max(0, Math.min(seconds, 0.25));
     const displacement = state.value - target;
     const spring = state.velocity + omega * displacement;
     const decay = Math.exp(-omega * dt);
@@ -229,7 +243,6 @@
     ObjC.bindFunction("kill", ["int", ["int", "int"]]);
     const [directory, parent] = argv;
     const preview = argv.includes("--preview");
-    const livePreview = argv.includes("--live-preview");
     const parentPid = Number(parent);
     if (!directory || !Number.isSafeInteger(parentPid) || parentPid <= 1)
       throw new Error("Missing owner");
@@ -256,29 +269,32 @@ function run() { return readMedia(''); }`);
     let artworkStarted = 0;
     let lastPoll = 0;
     let lastTaskPoll = 0;
+    let taskAgeSeeded = false;
+    let measuredDuration = "";
+    let timerTextWidth = 0;
     let taskClocks = new Map;
     let taskSnapshot = { states: new Map };
     let avatar;
     let avatarError = "";
     let lastWire = "initial";
-    let status = "Connect music to follow playback";
-    let connected = preview || livePreview;
-    const preferences = `${ObjC.unwrap($.NSHomeDirectory())}/.config/termi`;
-    const musicPreference = `${preferences}/companion-music`;
-    if (!preview && !livePreview)
-      connected = Boolean($.NSFileManager.defaultManager.fileExistsAtPath(musicPreference));
+    let status = "No music playing";
     let expanded = false;
     let pinned = startsExpanded(argv);
     let hoverUntil = 0;
     let height = pinned ? 196 : 44;
     let reveal = { value: pinned ? 1 : 0, velocity: 0 };
+    let materialReveal = { ...reveal };
+    let hasArtwork = false;
     let contentTop = 0;
     let contentShift = 0;
     let panelWidth = 352;
     let cameraWidth = 0;
     let lastFrame = Date.now();
+    let motionStarted = 0;
+    const motionMetrics = {};
     let lastSnapshot = 0;
     let lastDraw = "";
+    let lastWindowFrame = "";
     let gradient;
     let gradientKey = "";
     let drawingError = "";
@@ -316,13 +332,7 @@ function run() { return readMedia(''); }`);
         "act:": { types: ["void", ["id"]], implementation(sender) {
           try {
             const action = Number(sender.tag);
-            if (action === 1) {
-              $.NSFileManager.defaultManager.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(preferences, true, null, null);
-              write(musicPreference, "enabled");
-              connected = true;
-              status = "Checking Apple Music and Spotify…";
-              lastPoll = 0;
-            } else if (action >= 10 && action <= 12 && track) {
+            if (action >= 10 && action <= 12 && track) {
               const method = action === 10 ? "previousTrack" : action === 11 ? "playpause" : "nextTrack";
               const id = track.source === "Music" ? "com.apple.Music" : "com.spotify.client";
               launch("/usr/bin/osascript", ["-l", "JavaScript", "-e", `Application(${JSON.stringify(id)}).${method}()`]);
@@ -358,17 +368,18 @@ function run() { return readMedia(''); }`);
             const radius = 14 + 14 * reveal.value;
             const path = $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius(bounds, radius, radius);
             path.addClip;
-            $.NSColor.colorWithCalibratedWhiteAlpha(0.32, 1 - reveal.value).setFill;
+            $.NSColor.blackColor.setFill;
             path.fill;
             const colours = track?.playing && palette ? palette : defaultPalette;
             const reduced = Boolean($.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
             const phase = !reduced && track?.playing ? Date.now() / 9000 : 0;
-            const key = `${colours.flat().join(",")}:${reveal.value.toFixed(3)}`;
+            const key = `${colours.flat().join(",")}:${materialReveal.value.toFixed(3)}`;
             if (key !== gradientKey) {
               const stops = $.NSMutableArray.array;
-              stops.addObject(colour(colours[0], 0.24 * reveal.value));
-              stops.addObject(colour(colours[1], 0.05 * reveal.value));
-              stops.addObject(colour(colours[2], 0.2 * reveal.value));
+              const tint = track?.playing && palette ? materialReveal.value : 0;
+              stops.addObject(colour(colours[0], 0.24 * tint));
+              stops.addObject(colour(colours[1], 0.05 * tint));
+              stops.addObject(colour(colours[2], 0.2 * tint));
               gradient = $.NSGradient.alloc.initWithColors(stops);
               gradientKey = key;
             }
@@ -406,11 +417,11 @@ function run() { return readMedia(''); }`);
               } else {
                 path = $.NSBezierPath.bezierPath;
                 command.points.forEach((point, index) => {
-                  const position = $.NSMakePoint(point[0], 22 - point[1]);
+                  const position2 = $.NSMakePoint(point[0], 22 - point[1]);
                   if (index === 0)
-                    path.moveToPoint(position);
+                    path.moveToPoint(position2);
                   else
-                    path.lineToPoint(position);
+                    path.lineToPoint(position2);
                 });
                 if (command.kind === "path")
                   path.closePath;
@@ -492,8 +503,7 @@ function run() { return readMedia(''); }`);
     cover.wantsLayer = true;
     cover.layer.cornerRadius = 8;
     cover.layer.masksToBounds = true;
-    const missingArtwork = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription("music.note", "No album artwork");
-    cover.image = missingArtwork;
+    const blankArtwork = $.NSImage.alloc.initWithSize($.NSMakeSize(1, 1));
     surface.addSubview(cover);
     const title = label(15);
     const compactAwake = label();
@@ -502,6 +512,8 @@ function run() { return readMedia(''); }`);
     taskTimer.font = $.NSFont.monospacedDigitSystemFontOfSizeWeight(11, $.NSFontWeightMedium);
     taskTimer.alignment = $.NSTextAlignmentCenter;
     taskTimer.toolTip = "Agent task elapsed time";
+    const timerAttributes = $.NSMutableDictionary.dictionary;
+    timerAttributes.setObjectForKey(taskTimer.font, $.NSFontAttributeName);
     const agentAvatar = $.TermiAgentAvatar.alloc.initWithFrame($.NSMakeRect(0, 0, 32, 22));
     surface.addSubview(agentAvatar);
     const compactMusic = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 0, 18, 18));
@@ -511,7 +523,6 @@ function run() { return readMedia(''); }`);
     artist.textColor = $.NSColor.colorWithCalibratedWhiteAlpha(1, 0.65);
     const awakeLabel = label();
     awakeLabel.textColor = $.NSColor.colorWithCalibratedWhiteAlpha(1, 0.65);
-    const connect = button("connect music", 1, "Allow Termi to read Apple Music and Spotify playback");
     const previous = button("", 10, "Previous track", "backward.end.fill");
     const play = button("", 11, "Play or pause", "play.fill");
     const next = button("", 12, "Next track", "forward.end.fill");
@@ -528,9 +539,25 @@ function run() { return readMedia(''); }`);
       button("2h", 23, "Keep awake for two hours"),
       button("", 24, "Allow normal sleep", "power")
     ];
-    const detailed = [artist, awakeLabel, connect, previous, play, next, quit, ...awakeButtons];
+    const detailed = [artist, awakeLabel, previous, play, next, quit, ...awakeButtons];
+    const frames = new WeakMap;
+    const position = (view, x, y, width, h) => {
+      const values = [x, y, width, h].map((value) => Math.round(value * 2) / 2);
+      const key = values.join(",");
+      if (frames.get(view) === key)
+        return;
+      view.frame = $.NSMakeRect(...values);
+      frames.set(view, key);
+    };
+    const texts = new WeakMap;
+    const textValue = (view, value) => {
+      if (texts.get(view) !== value) {
+        view.stringValue = value;
+        texts.set(view, value);
+      }
+    };
     const frame = (view, x, top, width, h) => {
-      view.frame = $.NSMakeRect(x + contentShift, height - contentTop - top - h, width, h);
+      position(view, x + contentShift, height - contentTop - top - h, width, h);
     };
     const loadArtwork = () => {
       if (!artworkTask || artworkTask.task.isRunning)
@@ -554,22 +581,24 @@ function run() { return readMedia(''); }`);
           }
         palette = artworkPalette(samples);
         cover.image = image;
+        hasArtwork = true;
       } catch {
         palette = undefined;
       }
     };
     const requestArtwork = () => {
-      const key = track ? `${track.source}:${track.id}:${track.artwork ?? ""}` : "";
+      const key = track?.playing ? `${track.source}:${track.id}:${track.artwork ?? ""}` : "";
       if (key === artworkKey)
         return;
       artworkKey = key;
       stop(artworkTask?.task);
       artworkTask = undefined;
       palette = undefined;
-      cover.image = missingArtwork;
+      cover.image = blankArtwork;
+      hasArtwork = false;
       $.NSFileManager.defaultManager.removeItemAtPathError(artworkFile, null);
       artworkFile = `${directory}/artwork-${++artworkGeneration}`;
-      if (!track)
+      if (!track?.playing)
         return;
       artworkOwner = key;
       artworkStarted = Date.now();
@@ -622,22 +651,47 @@ end timeout`]);
         artworkOwner = artworkKey;
         artworkStarted = Date.now();
       }
+      if (argv.includes("--self-test-no-music")) {
+        track = undefined;
+        artworkKey = "previous-track";
+        requestArtwork();
+      }
     }
     panel.orderFrontRegardless;
     try {
       while (!stopped && Date.now() < reviewDeadline && $.kill(parentPid, 0) === 0) {
         const now = Date.now();
+        if (argv.includes("--self-test-motion") && motionStarted === 0)
+          motionStarted = now;
         if (now - lastTaskPoll > 250) {
           try {
             const data = $.NSString.stringWithContentsOfFileEncodingError(`${directory}/tasks`, $.NSUTF8StringEncoding, null);
             taskSnapshot = parseTasks(data && !data.isNil() ? ObjC.unwrap(data) : "");
             taskClocks = reconcileTasks(taskClocks, taskSnapshot, now);
+            const age = Number(argv.find((value) => value.startsWith("--task-age="))?.slice("--task-age=".length) ?? 0);
+            if (preview && !taskAgeSeeded && Number.isFinite(age) && age > 0 && taskClocks.size > 0) {
+              for (const clock of taskClocks.values())
+                if (clock.since !== null)
+                  clock.since -= age * 1000;
+              taskAgeSeeded = true;
+            }
           } catch {
             taskClocks = new Map;
           }
           lastTaskPoll = now;
         }
         const taskDuration = elapsedTask(activeTask(taskClocks, taskSnapshot.active), now);
+        if (taskDuration !== measuredDuration) {
+          timerTextWidth = Number($(taskDuration).sizeWithAttributes(timerAttributes).width);
+          measuredDuration = taskDuration;
+        }
+        const music = musicPresentation(track, hasArtwork);
+        const geometryOptions = {
+          music: music.visible,
+          activity: music.visible || Boolean(taskDuration) || Boolean(awake),
+          statusWidth: taskDuration ? agentStatusLayout(352, timerTextWidth, 0, 0).requiredWing : 0,
+          statusHeight: taskDuration ? 26 : 0
+        };
         if (taskDuration) {
           try {
             const data = $.NSString.stringWithContentsOfFileEncodingError(`${directory}/avatar`, $.NSUTF8StringEncoding, null);
@@ -668,31 +722,49 @@ end timeout`]);
           left: hasSafeArea ? rect(screen.auxiliaryTopLeftArea) : empty,
           right: hasSafeArea ? rect(screen.auxiliaryTopRightArea) : empty
         });
-        const current = islandGeometry(anchor, reveal.value);
+        const current = islandGeometry(anchor, reveal.value, geometryOptions);
         const pointer = $.NSEvent.mouseLocation;
         if (Number(pointer.x) >= current.x && Number(pointer.x) <= current.x + current.width && Number(pointer.y) >= current.y && Number(pointer.y) <= anchor.top) {
           hoverUntil = now + 350;
         }
         expanded = pinned || now < hoverUntil;
-        const dt = Math.min((now - lastFrame) / 1000, 0.04);
+        if (motionStarted)
+          expanded = now - motionStarted >= 200 && now - motionStarted < 1600;
+        const dt = (now - lastFrame) / 1000;
         lastFrame = now;
         const reduced = Boolean($.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
         reveal = advanceReveal(reveal, expanded, dt, reduced);
-        const geometry = islandGeometry(anchor, reveal.value);
+        materialReveal = advanceReveal(materialReveal, expanded, dt, reduced, 8);
+        if (motionStarted && expanded) {
+          const elapsed = now - motionStarted - 200;
+          if (reveal.value > 0.01 && motionMetrics.firstResponse === undefined)
+            motionMetrics.firstResponse = elapsed;
+          if (reveal.value >= 0.9 && motionMetrics.geometry90 === undefined)
+            motionMetrics.geometry90 = elapsed;
+        }
+        if (motionStarted && now - motionStarted > 2700) {
+          write(`${directory}/motion-metrics.json`, JSON.stringify(motionMetrics));
+          stopped = true;
+        }
+        const geometry = islandGeometry(anchor, reveal.value, geometryOptions);
         height = geometry.height;
         panelWidth = geometry.width;
         contentTop = geometry.contentTop;
         cameraWidth = anchor.notchWidth;
         contentShift = (panelWidth - 352) / 2;
-        const draw = `${geometry.x}:${anchor.top}:${panelWidth.toFixed(2)}:${height.toFixed(2)}:${reveal.value.toFixed(3)}:${Math.floor(now / 1000)}:${paletteWire(track, palette)}`;
-        if (draw !== lastDraw || expanded && track?.playing && !reduced) {
-          panel.setFrameDisplay($.NSMakeRect(geometry.x, geometry.y, panelWidth, height), true);
+        const windowFrame = [geometry.x, geometry.y, panelWidth, height].map((value) => Math.round(value * 2) / 2).join(",");
+        if (windowFrame !== lastWindowFrame) {
+          panel.setFrameDisplay($.NSMakeRect(geometry.x, geometry.y, panelWidth, height), false);
           material.frame = $.NSMakeRect(0, 0, panelWidth, height);
+          surface.frame = $.NSMakeRect(0, 0, panelWidth, height);
+          lastWindowFrame = windowFrame;
+        }
+        const draw = `${windowFrame}:${reveal.value.toFixed(3)}:${materialReveal.value.toFixed(3)}:${Math.floor(now / 1000)}:${paletteWire(track, palette)}`;
+        if (draw !== lastDraw || expanded && track?.playing && !reduced) {
           if (hasLiquidGlass)
             material.cornerRadius = 14 + 14 * reveal.value;
           else
             material.layer.cornerRadius = 14 + 14 * reveal.value;
-          surface.frame = $.NSMakeRect(0, 0, panelWidth, height);
           surface.needsDisplay = true;
           lastDraw = draw;
         }
@@ -701,16 +773,15 @@ end timeout`]);
           awake = undefined;
           awakeTask = undefined;
         }
-        title.stringValue = track?.title || "termi / music";
+        textValue(title, track?.title || "");
         title.toolTip = track?.title || "Termi companion";
-        artist.stringValue = track?.artist || "Your music, within reach.";
-        awakeLabel.stringValue = `Keep awake · ${remaining(awake, now)}`;
-        connect.toolTip = status;
+        textValue(artist, track?.artist || "");
+        textValue(awakeLabel, `Keep awake · ${remaining(awake, now)}`);
         play.toolTip = track ? "Play or pause" : status;
         play.image = track?.playing ? pauseImage : playImage;
         pin.image = pinned ? pinnedImage : pinImage;
         pin.toolTip = awake ? `Caffeinate ${remaining(awake, now)}. Click to pin panel.` : "Keep panel expanded";
-        compactAwake.stringValue = awake?.until === null ? "awake" : remaining(awake, now);
+        textValue(compactAwake, awake?.until === null ? "awake" : remaining(awake, now));
         compactAwake.hidden = !awake || Boolean(taskDuration);
         compactAwake.toolTip = "Caffeinate remaining time";
         frame(cover, 20, 12, 48, 48);
@@ -721,41 +792,52 @@ end timeout`]);
         frame(previous, 82, 77, 48, 36);
         frame(play, 152, 77, 48, 36);
         frame(next, 222, 77, 48, 36);
-        frame(awakeLabel, 20, 122, 316, 18);
-        awakeButtons.forEach((b, i) => frame(b, 12 + i * 58, 145, 54, 28));
-        frame(quit, 306, 145, 34, 28);
-        frame(connect, 12, 69, 190, 30);
+        frame(awakeLabel, 20, music.visible ? 122 : 18, 280, 18);
+        awakeButtons.forEach((b, i) => frame(b, 12 + i * 58, music.visible ? 145 : 46, 54, 28));
+        frame(quit, 306, music.visible ? 145 : 46, 34, 28);
         const contentOpacity = Math.max(0, Math.min(1, (reveal.value - 0.3) / 0.6));
         detailed.forEach((view) => {
           view.hidden = contentOpacity === 0;
           view.alphaValue = contentOpacity;
         });
-        title.hidden = pin.hidden = anchor.notchHeight > 0 && contentOpacity === 0;
+        pin.hidden = contentOpacity === 0;
+        title.hidden = !music.visible || anchor.notchHeight > 0 && contentOpacity === 0;
         title.alphaValue = pin.alphaValue = anchor.notchHeight > 0 ? contentOpacity : 1;
-        connect.hidden = contentOpacity === 0 || connected;
+        artist.hidden = previous.hidden = play.hidden = next.hidden = !music.visible || contentOpacity === 0;
+        cover.hidden = !music.artworkVisible;
         if (anchor.notchHeight > 0) {
           const coverSize = 22 + 26 * reveal.value;
           const coverTop = (anchor.notchHeight - 22) / 2 * (1 - reveal.value) + (anchor.notchHeight + 12) * reveal.value;
-          cover.frame = $.NSMakeRect(16 + (4 + contentShift) * reveal.value, height - coverTop - coverSize, coverSize, coverSize);
+          position(cover, 16 + (4 + contentShift) * reveal.value, height - coverTop - coverSize, coverSize, coverSize);
           cover.layer.cornerRadius = 5 + 3 * reveal.value;
-          compactAwake.frame = $.NSMakeRect(panelWidth - 52, height - (anchor.notchHeight + 18) / 2, 44, 18);
+          position(compactAwake, panelWidth - 52, height - (anchor.notchHeight + 18) / 2, 44, 18);
           compactAwake.alphaValue = 1 - reveal.value;
-          compactMusic.frame = $.NSMakeRect(panelWidth - 36, height - (anchor.notchHeight + 18) / 2, 18, 18);
+          position(compactMusic, panelWidth - 36, height - (anchor.notchHeight + 18) / 2, 18, 18);
           compactMusic.hidden = Boolean(awake) || Boolean(taskDuration) || !track?.playing || reveal.value > 0.9;
           compactMusic.alphaValue = 1 - reveal.value;
         } else {
-          compactAwake.alphaValue = 1;
+          position(compactAwake, panelWidth - 62, height - 31, 56, 18);
+          compactAwake.alphaValue = 1 - reveal.value;
           compactMusic.hidden = true;
+          const progress = reveal.value;
+          const status2 = agentStatusLayout(panelWidth, timerTextWidth, 0, progress);
+          const compactTitleX = music.artworkVisible ? 44 : 16;
+          const right = taskDuration ? status2.avatarX - 8 : awake ? panelWidth - 86 : panelWidth - 12;
+          const titleX = compactTitleX + (84 + contentShift - compactTitleX) * progress;
+          const titleWidth = Math.max(0, right - compactTitleX) * (1 - progress) + 208 * progress;
+          position(title, titleX, height - contentTop - (13 + 3 * progress) - 21, titleWidth, 21);
+          const coverSize = 22 + 26 * progress;
+          position(cover, 12 + (8 + contentShift) * progress, height - contentTop - (8 + 4 * progress) - coverSize, coverSize, coverSize);
         }
-        taskTimer.stringValue = taskDuration;
+        textValue(taskTimer, taskDuration);
         taskTimer.hidden = !taskDuration;
         agentAvatar.hidden = !taskDuration || !avatar;
-        const timerTop = anchor.notchHeight > 0 ? (anchor.notchHeight - 18) / 2 : 13;
-        taskTimer.frame = $.NSMakeRect(panelWidth - 50, height - timerTop - 18, 44, 18);
-        agentAvatar.frame = $.NSMakeRect(panelWidth - 83, height - timerTop - 20, 32, 22);
+        const statusLayout = agentStatusLayout(panelWidth, timerTextWidth, anchor.notchHeight, reveal.value);
+        position(taskTimer, statusLayout.timerX, height - statusLayout.top - 18, statusLayout.timerWidth, 18);
+        position(agentAvatar, statusLayout.avatarX, height - statusLayout.top - 20, 32, 22);
         agentAvatar.needsDisplay = Boolean(taskDuration);
         previous.enabled = play.enabled = next.enabled = Boolean(track);
-        if (!preview && connected && now - lastPoll > 1800 && !mediaTask) {
+        if (!preview && now - lastPoll > 1800 && !mediaTask) {
           mediaTask = launch("/usr/bin/osascript", ["-l", "JavaScript", `${directory}/media.js`], true);
           mediaStarted = now;
           lastPoll = now;
@@ -798,6 +880,12 @@ end timeout`]);
           if (argv.includes("--test-agent") && (!taskDuration || !avatar?.commands?.length || avatarError)) {
             throw new Error("Agent timer or shared avatar failed: " + avatarError);
           }
+          if (argv.includes("--test-agent") && (Number(taskTimer.frame.size.width) < timerTextWidth || !pin.hidden && $.NSIntersectsRect(taskTimer.frame, pin.frame))) {
+            throw new Error("Agent duration must fit without overlapping the pin");
+          }
+          if (argv.includes("--self-test-no-music") && (!cover.hidden || !title.hidden || !artist.hidden || !play.hidden)) {
+            throw new Error("Empty playback must not show music controls or placeholders");
+          }
           awakeButtons[4].performClick(null);
           if (awake)
             throw new Error("Caffeinate off action failed");
@@ -813,13 +901,14 @@ end timeout`]);
           const bitmap = material.bitmapImageRepForCachingDisplayInRect(material.bounds);
           material.cacheDisplayInRectToBitmapImageRep(material.bounds, bitmap);
           bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary).writeToFileAtomically(`${directory}/panel.png`, true);
-          write(`${directory}/state.json`, JSON.stringify({ track, palette, expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, avatarCommands: avatar?.commands?.length ?? 0 }));
+          write(`${directory}/state.json`, JSON.stringify({ track, palette, expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, avatarCommands: avatar?.commands?.length ?? 0, musicVisible: music.visible, artworkVisible: music.artworkVisible }));
           lastSnapshot = now;
         }
         for (let i = tasks.length - 1;i >= 0; i--)
           if (!tasks[i].task.isRunning)
             tasks.splice(i, 1);
-        const event = app.nextEventMatchingMaskUntilDateInModeDequeue($.NSEventMaskAny, $.NSDate.dateWithTimeIntervalSinceNow(1 / (expanded && track?.playing && !reduced ? 30 : 20)), $.NSDefaultRunLoopMode, true);
+        const animating = reveal.value !== (expanded ? 1 : 0) || materialReveal.value !== (expanded ? 1 : 0);
+        const event = app.nextEventMatchingMaskUntilDateInModeDequeue($.NSEventMaskAny, $.NSDate.dateWithTimeIntervalSinceNow(1 / (animating && !reduced ? 60 : 30)), $.NSDefaultRunLoopMode, true);
         if (event && !event.isNil())
           app.sendEvent(event);
         app.updateWindows;

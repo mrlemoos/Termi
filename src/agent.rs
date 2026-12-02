@@ -94,8 +94,32 @@ impl Agent for Codex {
     fn name(&self) -> &'static str { "codex" }
     fn color(&self) -> [u8; 3] { [0xe8, 0xe8, 0xe8] }
     fn matches(&self, cmd: &str) -> bool { runs(cmd, "codex") }
-    fn busy_marks(&self) -> &'static [&'static str] { &["esc to interrupt", "working"] }
+    fn busy_marks(&self) -> &'static [&'static str] { &["esc to interrupt"] }
     fn ask_marks(&self) -> &'static [&'static str] { &["Allow command", "Would you like to run", "approve", "yes, proceed"] }
+
+    fn read_screen(&self, screen: &str) -> Option<State> {
+        // Inspect live footer lines, never keywords or old spinners in conversation text.
+        let tail: Vec<_> = screen.lines().rev().take(12).collect();
+        let prompt = tail.iter().any(|line| line.trim_start().starts_with(['›', '❯'])
+            || line.trim().eq_ignore_ascii_case("? for shortcuts"));
+        for line in &tail {
+            let line = line.trim();
+            if line.starts_with(['›', '❯', '>']) { continue; }
+            let lower = line.to_ascii_lowercase();
+            if lower.starts_with("allow command") || lower.starts_with("would you like to run")
+                || lower == "yes, proceed" {
+                return Some(State::NeedsInput);
+            }
+            let status = lower.trim_start_matches([' ', '•', '◦', '·']);
+            if status == "working" && screen.trim().eq_ignore_ascii_case("working") { return Some(State::Working); }
+            if status == "esc to interrupt" || (status.contains("esc to interrupt")
+                && status.contains('(') && status.chars().any(|c| c.is_ascii_digit())) {
+                return Some(State::Working);
+            }
+        }
+        // A visible editable prompt is positive idle evidence, overriding stale hooks.
+        prompt.then_some(State::Idle)
+    }
 }
 
 impl Agent for Grok {
@@ -170,6 +194,31 @@ pub fn resolve(agent: &dyn Agent, screen: &str, tab: u64) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_draft_and_conversation_words_are_not_execution() {
+        let codex = detect("codex").unwrap();
+        for screen in [
+            "The working tree is clean.\n› the duration is running while i type working here\n? for shortcuts",
+            "• Worked for 14s\n› fix the working timer\n100% context left",
+            "Earlier output used ⠋ as a spinner.\n› write a message\n? for shortcuts",
+        ] {
+            assert_ne!(codex.read_screen(screen), Some(State::Working), "{screen}");
+        }
+        assert_eq!(codex.read_screen("• Thinking (12s · esc to interrupt)\n›\n? for shortcuts"), Some(State::Working));
+    }
+
+    #[test]
+    fn codex_idle_prompt_overrides_a_stale_working_hook() {
+        let tab = u64::MAX - std::process::id() as u64 - 1;
+        std::fs::create_dir_all(state_dir()).unwrap();
+        let file = state_dir().join(tab.to_string());
+        std::fs::write(&file, "working").unwrap();
+        let codex = detect("codex").unwrap();
+        assert_eq!(resolve(codex, "› still typing working here\n? for shortcuts", tab), State::Idle);
+        assert_eq!(resolve(codex, "• Thinking (2s · esc to interrupt)\n›\n? for shortcuts", tab), State::Working);
+        std::fs::remove_file(file).unwrap();
+    }
 
     #[test]
     fn detects_and_reads() {

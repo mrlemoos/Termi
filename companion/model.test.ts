@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { artworkPalette, caffeinateArguments, paletteWire, remaining, selectTrack, settlePlayback, startsExpanded, type Track } from './model';
+import { artworkPalette, caffeinateArguments, musicPresentation, paletteWire, remaining, selectTrack, settlePlayback, startsExpanded, type Track } from './model';
 
 test('ordinary and preview launches collapse unless expansion is explicitly requested', () => {
   for (const flags of [[], ['--preview'], ['--live-preview'], ['--preview', '--review']]) {
@@ -12,6 +12,12 @@ const music: Track = { source: 'Music', id: 'a', title: 'A', artist: 'Artist', p
 const spotify: Track = { ...music, source: 'Spotify', id: 'b' };
 
 describe('playback ownership', () => {
+  test('no playback has no music UI or placeholder thumbnail', () => {
+    expect(musicPresentation(undefined, false)).toEqual({ visible: false, artworkVisible: false });
+    expect(musicPresentation({ ...music, playing: false }, true)).toEqual({ visible: false, artworkVisible: false });
+    expect(musicPresentation(music, false)).toEqual({ visible: true, artworkVisible: false });
+    expect(musicPresentation(music, true)).toEqual({ visible: true, artworkVisible: true });
+  });
   test('failed polls keep metadata steady, stop colour animation, and distinguish a closed player', () => {
     expect(settlePlayback(undefined, music)).toEqual({ ...music, playing: false });
     const paused = { ...music, playing: false };
