@@ -70,6 +70,7 @@ export function run(argv: string[]): void {
   let drawingError = '';
   let stopped = false;
   let testStage = 0;
+  let testButton = 0;
   let testStarted = 0;
   const selfTest = argv.includes('--self-test');
   // Screenshot review windows must not outlive the review session indefinitely.
@@ -568,12 +569,26 @@ end timeout`]);
       if (artworkTask && now - artworkStarted > 10_000) { stop(artworkTask.task); artworkTask = undefined; }
       loadArtwork();
       if (selfTest && testStage === 0) {
-        awakeButtons[1].performClick(null);
-        if (!awake || awake.until === null) throw new Error('Timed caffeinate action failed');
+        const control = awakeButtons[testButton];
+        const centre = $.NSMakePoint(Number(control.frame.origin.x) + Number(control.frame.size.width) / 2,
+          Number(control.frame.origin.y) + Number(control.frame.size.height) / 2);
+        const hit = material.hitTest(centre);
+        if (!hit || !hit.isEqual(control)) throw new Error('Caffeinate mouse hit missed button: ' + hit);
+        const click = (type: any) => $.NSEvent.mouseEventWithTypeLocationModifierFlagsTimestampWindowNumberContextEventNumberClickCountPressure(
+          type, centre, 0, $.NSProcessInfo.processInfo.systemUptime, panel.windowNumber, null, 1, 1, 1);
+        app.postEventAtStart(click($.NSEventTypeLeftMouseUp), true);
+        app.postEventAtStart(click($.NSEventTypeLeftMouseDown), true);
         testStarted = now;
         testStage = 1;
       } else if (selfTest && testStage === 1 && now - testStarted > 600) {
-        if (!awakeTask?.isRunning) throw new Error('Caffeinate did not stay alive');
+        if (testButton < 4) {
+          const minutes = [undefined, 25, 60, 120][testButton];
+          if (!awake || (minutes === undefined ? awake.until !== null
+            : awake.until === null || Math.abs(awake.until - testStarted - minutes * 60_000) > 500)) {
+            throw new Error('Caffeinate mouse action failed for button ' + testButton);
+          }
+          if (!awakeTask?.isRunning) throw new Error('Caffeinate did not stay alive');
+        } else if (awake || awakeTask?.isRunning) throw new Error('Caffeinate off mouse action failed');
         if (argv.some(value => value.startsWith('--artwork=')) && !palette) throw new Error('Artwork extraction failed');
         if (argv.includes('--test-agent') && (!taskDuration || !avatar?.commands?.length || avatarError)) {
           throw new Error('Agent timer or shared avatar failed: ' + avatarError);
@@ -585,10 +600,13 @@ end timeout`]);
         if (argv.includes('--self-test-no-music') && (!cover.hidden || !title.hidden || !artist.hidden || !play.hidden)) {
           throw new Error('Empty playback must not show music controls or placeholders');
         }
-        awakeButtons[4].performClick(null);
-        if (awake) throw new Error('Caffeinate off action failed');
-        write(`${directory}/smoke-test`, 'native buttons, caffeinate, artwork, agent timer and shared avatar: passed');
-        stopped = true;
+        if (testButton < 4) {
+          testButton++;
+          testStage = 0;
+        } else {
+          write(`${directory}/smoke-test`, 'native mouse events, all five caffeinate buttons, artwork, agent timer and shared avatar: passed');
+          stopped = true;
+        }
       }
       const wire = paletteWire(track, palette);
       if (wire !== lastWire) { write(`${directory}/palette`, wire); lastWire = wire; }
@@ -604,7 +622,9 @@ end timeout`]);
       // Reap completed child handles so long sessions do not retain every poll.
       for (let i = tasks.length - 1; i >= 0; i--) if (!tasks[i].task.isRunning) tasks.splice(i, 1);
       const animating = reveal.value !== (expanded ? 1 : 0) || materialReveal.value !== (expanded ? 1 : 0);
-      const event = app.nextEventMatchingMaskUntilDateInModeDequeue($.NSEventMaskAny,
+      // NSEventMaskAny is UINT64_MAX, which JXA rounds past the integer limit.
+      // Bits 0 through 40 cover AppKit's defined event types and remain exact in JavaScript.
+      const event = app.nextEventMatchingMaskUntilDateInModeDequeue(2 ** 41 - 1,
         $.NSDate.dateWithTimeIntervalSinceNow(1 / (animating && !reduced ? 60 : 30)), $.NSDefaultRunLoopMode, true);
       if (event && !event.isNil()) app.sendEvent(event);
       app.updateWindows;

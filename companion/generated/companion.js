@@ -300,6 +300,7 @@ function run() { return readMedia(''); }`);
     let drawingError = "";
     let stopped = false;
     let testStage = 0;
+    let testButton = 0;
     let testStarted = 0;
     const selfTest = argv.includes("--self-test");
     const reviewDeadline = argv.includes("--review") ? Date.now() + 60000 : Infinity;
@@ -867,14 +868,26 @@ end timeout`]);
         }
         loadArtwork();
         if (selfTest && testStage === 0) {
-          awakeButtons[1].performClick(null);
-          if (!awake || awake.until === null)
-            throw new Error("Timed caffeinate action failed");
+          const control = awakeButtons[testButton];
+          const centre = $.NSMakePoint(Number(control.frame.origin.x) + Number(control.frame.size.width) / 2, Number(control.frame.origin.y) + Number(control.frame.size.height) / 2);
+          const hit = material.hitTest(centre);
+          if (!hit || !hit.isEqual(control))
+            throw new Error("Caffeinate mouse hit missed button: " + hit);
+          const click = (type) => $.NSEvent.mouseEventWithTypeLocationModifierFlagsTimestampWindowNumberContextEventNumberClickCountPressure(type, centre, 0, $.NSProcessInfo.processInfo.systemUptime, panel.windowNumber, null, 1, 1, 1);
+          app.postEventAtStart(click($.NSEventTypeLeftMouseUp), true);
+          app.postEventAtStart(click($.NSEventTypeLeftMouseDown), true);
           testStarted = now;
           testStage = 1;
         } else if (selfTest && testStage === 1 && now - testStarted > 600) {
-          if (!awakeTask?.isRunning)
-            throw new Error("Caffeinate did not stay alive");
+          if (testButton < 4) {
+            const minutes = [undefined, 25, 60, 120][testButton];
+            if (!awake || (minutes === undefined ? awake.until !== null : awake.until === null || Math.abs(awake.until - testStarted - minutes * 60000) > 500)) {
+              throw new Error("Caffeinate mouse action failed for button " + testButton);
+            }
+            if (!awakeTask?.isRunning)
+              throw new Error("Caffeinate did not stay alive");
+          } else if (awake || awakeTask?.isRunning)
+            throw new Error("Caffeinate off mouse action failed");
           if (argv.some((value) => value.startsWith("--artwork=")) && !palette)
             throw new Error("Artwork extraction failed");
           if (argv.includes("--test-agent") && (!taskDuration || !avatar?.commands?.length || avatarError)) {
@@ -886,11 +899,13 @@ end timeout`]);
           if (argv.includes("--self-test-no-music") && (!cover.hidden || !title.hidden || !artist.hidden || !play.hidden)) {
             throw new Error("Empty playback must not show music controls or placeholders");
           }
-          awakeButtons[4].performClick(null);
-          if (awake)
-            throw new Error("Caffeinate off action failed");
-          write(`${directory}/smoke-test`, "native buttons, caffeinate, artwork, agent timer and shared avatar: passed");
-          stopped = true;
+          if (testButton < 4) {
+            testButton++;
+            testStage = 0;
+          } else {
+            write(`${directory}/smoke-test`, "native mouse events, all five caffeinate buttons, artwork, agent timer and shared avatar: passed");
+            stopped = true;
+          }
         }
         const wire = paletteWire(track, palette);
         if (wire !== lastWire) {
@@ -908,7 +923,7 @@ end timeout`]);
           if (!tasks[i].task.isRunning)
             tasks.splice(i, 1);
         const animating = reveal.value !== (expanded ? 1 : 0) || materialReveal.value !== (expanded ? 1 : 0);
-        const event = app.nextEventMatchingMaskUntilDateInModeDequeue($.NSEventMaskAny, $.NSDate.dateWithTimeIntervalSinceNow(1 / (animating && !reduced ? 60 : 30)), $.NSDefaultRunLoopMode, true);
+        const event = app.nextEventMatchingMaskUntilDateInModeDequeue(2 ** 41 - 1, $.NSDate.dateWithTimeIntervalSinceNow(1 / (animating && !reduced ? 60 : 30)), $.NSDefaultRunLoopMode, true);
         if (event && !event.isNil())
           app.sendEvent(event);
         app.updateWindows;
