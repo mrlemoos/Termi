@@ -1,7 +1,7 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 
 #[cfg(target_os = "macos")]
-pub fn blur(effect: &mut Option<objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>>, frame: &eframe::Frame, enabled: bool) {
+pub fn blur(effect: &mut Option<objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>>, frame: &eframe::Frame, enabled: bool, curved: bool) {
     use objc2::{MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowOrderingMode};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -28,6 +28,35 @@ pub fn blur(effect: &mut Option<objc2::rc::Retained<objc2_app_kit::NSVisualEffec
         debug_assert!(window.contentView().is_some_and(|v| std::ptr::eq::<NSView>(&*v, content)));
         *effect = Some(view);
     }
+    if let Some(view) = effect {
+        let size = view.bounds().size;
+        if !curved {
+            view.setMaskImage(None);
+        } else if size.width > 0.0 && size.height > 0.0
+            && view.maskImage().is_none_or(|image| image.size() != size)
+        {
+            view.setMaskImage(Some(&blur_mask(size)));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn blur_mask(size: objc2_foundation::NSSize) -> objc2::rc::Retained<objc2_app_kit::NSImage> {
+    use objc2_app_kit::{NSBezierPath, NSColor, NSImage};
+    use objc2_foundation::{NSPoint, NSRect};
+    let points = crate::crt::screen_outline(egui::vec2(size.width as f32, size.height as f32));
+    let draw = block2::RcBlock::new(move |_: NSRect| {
+        let path = NSBezierPath::bezierPath();
+        for (i, point) in points.iter().enumerate() {
+            let point = NSPoint::new(point.x as f64, point.y as f64);
+            if i == 0 { path.moveToPoint(point); } else { path.lineToPoint(point); }
+        }
+        path.closePath();
+        NSColor::whiteColor().setFill();
+        path.fill();
+        objc2::runtime::Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(size, false, &draw)
 }
 
 fn light(time: f64) -> Vec2 {
@@ -123,6 +152,23 @@ pub fn chip(painter: &egui::Painter, rect: Rect, bright: bool, selected: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_blur_mask_keeps_crt_corners_clear_at_each_size() {
+        use objc2::AllocAnyThread;
+        use objc2_app_kit::NSBitmapImageRep;
+        use objc2_foundation::NSSize;
+        for (width, height) in [(480, 240), (1200, 600), (600, 900)] {
+            let mask = super::blur_mask(NSSize::new(width as f64, height as f64));
+            let data = mask.TIFFRepresentation().expect("mask must rasterise");
+            let bitmap = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data).unwrap();
+            let alpha = |x, y| bitmap.colorAtX_y(x, y).unwrap().alphaComponent();
+            assert_eq!(alpha(0, 0), 0.0, "window corner must reveal desktop");
+            assert_eq!(alpha(width / 50, height / 50), 0.0, "curved border must reveal desktop");
+            assert_eq!(alpha(width / 2, height / 2), 1.0, "screen must retain native blur");
+        }
+    }
+
     use super::*;
 
     #[test]

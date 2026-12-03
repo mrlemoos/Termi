@@ -44,6 +44,33 @@ fn source_position(position: egui::Pos2, rect: egui::Rect) -> egui::Pos2 {
     rect.min + (warped * 0.5 + egui::Vec2::splat(0.5)) * rect.size()
 }
 
+/// Native blur follows the same inverse warp as the shader and pointer input.
+pub(crate) fn screen_outline(size: egui::Vec2) -> Vec<egui::Pos2> {
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let centre = rect.center();
+    (0..256).map(|i| {
+        let edge = i / 64;
+        let t = (i % 64) as f32 / 64.0;
+        let uv = match edge {
+            0 => egui::vec2(t, 0.0),
+            1 => egui::vec2(1.0, t),
+            2 => egui::vec2(1.0 - t, 1.0),
+            _ => egui::vec2(0.0, 1.0 - t),
+        };
+        let direction = rect.min + uv * size - centre;
+        let (mut inside, mut outside) = (0.0, 1.0);
+        for _ in 0..24 {
+            let middle = (inside + outside) * 0.5;
+            if rect.contains(source_position(centre + direction * middle, rect)) {
+                inside = middle;
+            } else {
+                outside = middle;
+            }
+        }
+        centre + direction * inside
+    }).collect()
+}
+
 impl egui::plugin::Plugin for Filter {
     fn debug_name(&self) -> &'static str {
         "termi CRT"

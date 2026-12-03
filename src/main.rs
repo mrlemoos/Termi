@@ -78,7 +78,7 @@ struct App {
     renaming: Option<String>,
     /// Tab id of the pane being ⌘-dragged.
     pane_drag: Option<u64>,
-    lights: Option<bool>,
+    lights: Option<f32>,
     #[cfg(target_os = "macos")]
     blur: Option<objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>>,
     #[cfg(target_os = "macos")]
@@ -551,7 +551,7 @@ fn install_fonts_at(ctx: &egui::Context, name: &str, system_tab: bool) {
 }
 
 #[cfg(target_os = "macos")]
-fn set_traffic_lights(show: bool) {
+fn set_traffic_lights(opacity: f32) {
     use objc2_app_kit::{NSApplication, NSWindowButton};
     let Some(mtm) = objc2::MainThreadMarker::new() else {
         return;
@@ -563,14 +563,15 @@ fn set_traffic_lights(show: bool) {
             NSWindowButton::ZoomButton,
         ] {
             if let Some(btn) = w.standardWindowButton(b) {
-                btn.setHidden(!show);
+                btn.setAlphaValue(opacity as f64);
+                btn.setHidden(opacity == 0.0);
             }
         }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn set_traffic_lights(_: bool) {}
+fn set_traffic_lights(_: f32) {}
 
 /// Path as typed into the prompt: relative to the tab's cwd, agent-specific format.
 fn file_ref(tab: &Tab, path: &Path) -> String {
@@ -672,6 +673,7 @@ impl eframe::App for App {
             &mut self.blur,
             _frame,
             glass && self.settings.glass_opacity < 1.0,
+            self.settings.crt,
         );
         if glass {
             glass::paint(
@@ -767,9 +769,15 @@ impl eframe::App for App {
         let show = ctx
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|p| light_hover(p.y, metrics.chip_h));
-        if self.lights != Some(show) {
-            set_traffic_lights(show);
-            self.lights = Some(show);
+        let progress = ctx.animate_bool_with_time(
+            egui::Id::new("traffic-lights-hover"),
+            show,
+            0.16,
+        );
+        let opacity = 1.0 - (1.0 - progress).powi(3);
+        if self.lights != Some(opacity) {
+            set_traffic_lights(opacity);
+            self.lights = Some(opacity);
         }
 
         let cwd = tilde(&self.tabs[self.active].cwd);
