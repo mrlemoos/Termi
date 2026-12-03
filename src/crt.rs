@@ -354,8 +354,13 @@ mod tests {
         // Curvature pulls the corner in farther than the middle of the left edge.
         assert_eq!(
             on.get_pixel(14, 14)[3],
-            255,
-            "curved corner must show the black border"
+            0,
+            "curved corner must reveal the desktop"
+        );
+        let outline_alpha = on.get_pixel(0, 120)[3];
+        assert!(
+            outline_alpha > 0 && outline_alpha < 64,
+            "window outline must stay faint"
         );
         assert!(
             on.get_pixel(20, 120)[3] < 255,

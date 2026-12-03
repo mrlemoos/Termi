@@ -607,6 +607,10 @@ fn epoch_ms() -> usize {
 impl eframe::App for App {
     /// Unpainted areas are the terminal background, not eframe's default grey.
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        #[cfg(target_os = "macos")]
+        if self.settings.crt {
+            return [0.0; 4];
+        }
         if self.settings.glass == "off" {
             background().to_normalized_gamma_f32()
         } else {

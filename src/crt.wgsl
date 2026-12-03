@@ -30,7 +30,9 @@ fn crt(in: Vertex) -> vec4<f32> {
     let texel = 1.0 / size;
     let uv = curved_uv(in.uv);
     if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        let window_edge = min(in.uv, 1.0 - in.uv) * size;
+        let outline = 0.18 * (1.0 - smoothstep(0.5, 1.5, min(window_edge.x, window_edge.y)));
+        return vec4<f32>(vec3<f32>(outline), outline);
     }
     let centre = sample_at(uv);
     // Slight RGB separation grows towards the edges of the curved glass.
@@ -57,7 +59,7 @@ fn crt(in: Vertex) -> vec4<f32> {
     let distance = min(uv, 1.0 - uv) * size;
     let coverage = smoothstep(0.0, 1.5, min(distance.x, distance.y));
     // Match the source's premultiplied alpha so glass stays translucent.
-    return vec4<f32>(min(colour, vec3<f32>(centre.a)) * coverage, mix(1.0, centre.a, coverage));
+    return vec4<f32>(min(colour, vec3<f32>(centre.a)) * coverage, centre.a * coverage);
 }
 
 @fragment
