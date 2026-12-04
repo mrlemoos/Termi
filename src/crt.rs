@@ -384,11 +384,7 @@ mod tests {
             0,
             "curved corner must reveal the desktop"
         );
-        let outline_alpha = on.get_pixel(0, 120)[3];
-        assert!(
-            outline_alpha > 0 && outline_alpha < 64,
-            "window outline must stay faint"
-        );
+        assert_eq!(on.get_pixel(0, 120)[3], 0, "outer window edge must reveal the desktop");
         assert!(
             on.get_pixel(20, 120)[3] < 255,
             "middle of edge must remain inside the picture"
@@ -414,6 +410,19 @@ mod tests {
         h.run();
         let retina = h.render().unwrap();
         assert_eq!(retina.dimensions(), (1200, 600));
+        for image in [&on, &retina] {
+            let (width, height) = image.dimensions();
+            for x in 0..width {
+                for y in [0, height - 1] {
+                    assert_eq!(image.get_pixel(x, y).0, [0; 4], "top and bottom margins must be transparent");
+                }
+            }
+            for y in 0..height {
+                for x in [0, width - 1] {
+                    assert_eq!(image.get_pixel(x, y).0, [0; 4], "side margins must be transparent");
+                }
+            }
+        }
         retina.save("target/crt-preview/retina.png").unwrap();
         let pointer = egui::pos2(570.0, 40.0);
         let expected = source_position(pointer, h.ctx.viewport_rect());

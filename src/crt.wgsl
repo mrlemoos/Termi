@@ -30,9 +30,7 @@ fn crt(in: Vertex) -> vec4<f32> {
     let texel = 1.0 / size;
     let uv = curved_uv(in.uv);
     if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
-        let window_edge = min(in.uv, 1.0 - in.uv) * size;
-        let outline = 0.18 * (1.0 - smoothstep(0.5, 1.5, min(window_edge.x, window_edge.y)));
-        return vec4<f32>(vec3<f32>(outline), outline);
+        return vec4<f32>(0.0);
     }
     let centre = sample_at(uv);
     // Slight RGB separation grows towards the edges of the curved glass.
