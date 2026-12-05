@@ -147,7 +147,7 @@
     }
     return {
       centre: display.frame.x + display.frame.width / 2,
-      top: display.visible.y + display.visible.height - 8,
+      top: display.frame.y + display.frame.height,
       notchHeight: 0,
       notchWidth: 0
     };

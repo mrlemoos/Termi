@@ -18,10 +18,23 @@ test('uses global camera housing coordinates on an offset display', () => {
   })).toEqual({ centre: -900, top: 1369, notchHeight: 38, notchWidth: 220 });
 });
 
-test('keeps a top-centred fallback on displays without a notch', () => {
+test('anchors the fallback at menu-bar level on displays without a notch', () => {
   const zero = { x: 0, y: 0, width: 0, height: 0 };
   expect(islandAnchor({ ...builtIn, inset: 0, left: zero, right: zero }))
-    .toEqual({ centre: 900, top: 1122, notchHeight: 0, notchWidth: 0 });
+    .toEqual({ centre: 900, top: 1169, notchHeight: 0, notchWidth: 0 });
+});
+
+test('fallback stays at the screen top with offset displays and hidden menu bars', () => {
+  const zero = { x: 0, y: 0, width: 0, height: 0 };
+  for (const visible of [builtIn.visible, builtIn.frame]) {
+    const anchor = islandAnchor({ ...builtIn, frame: { ...builtIn.frame, x: -1800, y: 200 },
+      visible, inset: 0, left: zero, right: zero });
+    expect(anchor).toEqual({ centre: -900, top: 1369, notchHeight: 0, notchWidth: 0 });
+    for (const reveal of [0, 1]) {
+      const geometry = islandGeometry(anchor, reveal);
+      expect(geometry.y + geometry.height).toBe(1369);
+    }
+  }
 });
 
 test('compact island straddles the camera and expanded controls sit below it', () => {

@@ -16,7 +16,7 @@ export function islandAnchor(display: Display): Anchor {
       notchHeight: display.inset, notchWidth: rightEdge - leftEdge };
   }
   return { centre: display.frame.x + display.frame.width / 2,
-    top: display.visible.y + display.visible.height - 8, notchHeight: 0, notchWidth: 0 };
+    top: display.frame.y + display.frame.height, notchHeight: 0, notchWidth: 0 };
 }
 
 export function islandGeometry(anchor: Anchor, reveal: number, options: { music?: boolean; activity?: boolean; statusWidth?: number; statusHeight?: number } = {}) {
