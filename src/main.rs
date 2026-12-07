@@ -92,6 +92,20 @@ struct App {
 }
 
 impl App {
+    fn content_clear_color(&self) -> [f32; 4] {
+        if self.settings.glass == "off" {
+            background().to_normalized_gamma_f32()
+        } else {
+            [0.0; 4]
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn configure_crt(&self, ctx: &egui::Context) {
+        // Only the final window needs a transparent clear for the curved margins.
+        crt::configure(ctx, self.settings.crt, self.content_clear_color());
+    }
+
     fn new(ctx: &egui::Context) -> App {
         let settings = settings::Settings::load();
         apply(ctx, &settings);
@@ -612,11 +626,7 @@ impl eframe::App for App {
         if self.settings.crt {
             return [0.0; 4];
         }
-        if self.settings.glass == "off" {
-            background().to_normalized_gamma_f32()
-        } else {
-            [0.0; 4]
-        }
+        self.content_clear_color()
     }
 
     fn on_exit(&mut self) {
@@ -669,7 +679,7 @@ impl eframe::App for App {
         #[cfg(not(target_os = "macos"))]
         let music_palette = None;
         #[cfg(target_os = "macos")]
-        crt::configure(&ctx, self.settings.crt, self.clear_color(&ui.style().visuals));
+        self.configure_crt(&ctx);
         let glass = self.settings.glass != "off";
         let time = if self.settings.glass == "wave" {
             ctx.input(|i| i.time)
@@ -892,7 +902,7 @@ impl eframe::App for App {
                     apply(&ctx, &self.settings);
                     self.settings.save();
                     #[cfg(target_os = "macos")]
-                    crt::configure(&ctx, self.settings.crt, self.clear_color(&ui.style().visuals));
+                    self.configure_crt(&ctx);
                 }
                 return;
             }
@@ -2050,6 +2060,61 @@ mod tests {
     fn pane_ids_differ_per_tab() {
         assert_ne!(pane_id(1), pane_id(2));
         assert_eq!(pane_id(1), pane_id(1));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn crt_settings_keep_background_opaque_when_glass_is_off() {
+        let _theme = term::THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        term::set_theme("xterm");
+        let app = App {
+            tabs: Vec::new(), active: 0, screens: Vec::new(), next_id: 1,
+            tree: Default::default(), show_tree: false, tree_focus: false, editor: None,
+            settings: settings::Settings { crt: true, glass: "off".into(), glass_opacity: 1.0, resume: Some(true), ..Default::default() },
+            settings_open: Some(5), renaming: None, pane_drag: None, lights: None,
+            blur: None, companion: None, scroll_acc: 0.0, last_poll: Instant::now(),
+            welcome: 0, session_saved: String::new(),
+        };
+        let state = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            eframe::egui_wgpu::RendererOptions::PREDICTABLE,
+        );
+        let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(state.clone());
+        let mut installed = false;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(720.0, 400.0))
+            .renderer(renderer)
+            .build_ui_state(move |ui, app: &mut App| {
+                if !installed { crt::install(ui.ctx(), &state); installed = true; }
+                app.configure_crt(ui.ctx());
+                if app.settings.glass != "off" {
+                    glass::paint(ui.painter(), ui.max_rect(), 0.0, false, app.settings.glass_opacity, None);
+                }
+                let mut cursor = 5;
+                app.settings.show(ui, &FontId::monospace(14.0), &mut cursor);
+            }, app);
+        h.run();
+        let image = h.render().unwrap();
+        std::fs::create_dir_all("target/crt-preview").unwrap();
+        image.save("target/crt-preview/settings-glass-off.png").unwrap();
+        assert_eq!(image.get_pixel(600, 340)[3], 255, "glass off must keep the settings background opaque with CRT enabled");
+        assert_eq!(image.get_pixel(0, 200)[3], 0, "CRT outer margin must still reveal the desktop");
+        assert_eq!(eframe::App::clear_color(h.state(), &egui::Visuals::dark()), [0.0; 4], "the final window must retain transparent curved margins");
+        for mode in ["still", "wave", "off"] {
+            h.state_mut().settings.glass = mode.into();
+            h.state_mut().settings.glass_opacity = 1.0;
+            h.run();
+            let image = h.render().unwrap();
+            assert_eq!(image.get_pixel(600, 340)[3], 255, "{mode} at full opacity must stay opaque");
+            assert_eq!(image.get_pixel(0, 200)[3], 0, "{mode} must preserve transparent CRT margins");
+        }
+        for mode in ["still", "wave"] {
+            h.state_mut().settings.glass = mode.into();
+            h.state_mut().settings.glass_opacity = 0.5;
+            h.run();
+            let image = h.render().unwrap();
+            assert!((127..=129).contains(&image.get_pixel(600, 340)[3]), "{mode} must preserve intentional glass transparency");
+        }
     }
 
     /// Visual tests: the ⌘, screen rendered in every theme and font. `UPDATE_SNAPSHOTS=1 cargo test` to re-record.
