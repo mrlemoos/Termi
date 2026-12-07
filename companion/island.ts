@@ -19,7 +19,7 @@ export function islandAnchor(display: Display): Anchor {
     top: display.frame.y + display.frame.height, notchHeight: 0, notchWidth: 0 };
 }
 
-export function islandGeometry(anchor: Anchor, reveal: number, options: { music?: boolean; activity?: boolean; statusWidth?: number; statusHeight?: number } = {}) {
+export function islandGeometry(anchor: Anchor, reveal: number, options: { music?: boolean; activity?: boolean; statusWidth?: number; statusHeight?: number; sessions?: boolean } = {}) {
   const progress = Math.max(0, Math.min(1, reveal));
   const compactWidth = anchor.notchWidth
     ? anchor.notchWidth + (options.activity === false ? 0 : Math.max(84, options.statusWidth ?? 0) * 2)
@@ -28,7 +28,7 @@ export function islandGeometry(anchor: Anchor, reveal: number, options: { music?
   const expandedWidth = Math.max(352, compactWidth);
   const width = compactWidth + (expandedWidth - compactWidth) * progress;
   const expandedInset = anchor.notchHeight || options.statusHeight || 0;
-  const height = compactHeight + ((options.music === false ? 94 : 196) + expandedInset - compactHeight) * progress;
+  const height = compactHeight + ((options.music === false ? 94 : 196) + (options.sessions ? 28 : 0) + expandedInset - compactHeight) * progress;
   return { x: anchor.centre - width / 2, y: anchor.top - height, width, height,
     contentTop: anchor.notchHeight || expandedInset * progress, greyOpacity: 1 - progress, glassOpacity: progress };
 }

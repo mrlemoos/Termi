@@ -639,7 +639,15 @@ impl eframe::App for App {
             }
             if let Some(companion) = self.companion.as_mut() {
                 let tasks: Vec<_> = self.tabs.iter().filter(|t| t.agent.is_some()).map(|t| (t.id,t.state)).collect();
+                if let Some(id) = companion.take_action(&mut self.tabs) {
+                    if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+                        self.active = index;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                }
                 companion.publish_tasks(self.tabs.get(self.active).map(|t| t.id), &tasks);
+                companion.publish_sessions(&self.tabs, self.settings.speech);
                 let running = self.tabs.get(self.active).filter(|t| t.agent.is_some() && t.state == State::Working)
                     .or_else(|| self.tabs.iter().find(|t| t.agent.is_some() && t.state == State::Working));
                 if companion.needs_avatar() {

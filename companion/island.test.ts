@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { sessionBoardLayout } from './board-layout';
 import { advanceReveal, agentStatusLayout, islandAnchor, islandGeometry, type Display } from './island';
 
 const builtIn: Display = {
@@ -96,4 +97,28 @@ test('wider timers stay clear of a real camera cutout', () => {
   const geometry = islandGeometry(anchor, 0, { statusWidth: measured.requiredWing });
   const status = agentStatusLayout(geometry.width, 77, 38, 0);
   expect(status.avatarX).toBeGreaterThanOrEqual(geometry.width / 2 + anchor.notchWidth / 2);
+});
+
+test('glass session cards and command actions fit short displays without empty session rows', () => {
+  expect(sessionBoardLayout(1).height).toBeLessThan(sessionBoardLayout(5).height);
+  expect(sessionBoardLayout(1).sessionRows).toHaveLength(1);
+  for (const available of [{ width: 720, height: 640 }, { width: 640, height: 480 }, { width: 480, height: 400 }]) {
+    const layout = sessionBoardLayout(20, available);
+    expect(layout.width).toBeLessThanOrEqual(available.width - 32);
+    expect(layout.height).toBeLessThanOrEqual(available.height - 32);
+    expect(layout.preview.height).toBeGreaterThanOrEqual(40);
+    expect(layout.sessionRows.length).toBe(layout.rowsPerPage);
+    const frames = [layout.header, layout.close, ...layout.sessionRows, layout.previous, layout.next, layout.page,
+      layout.request, layout.info, layout.preview, layout.message, layout.allow, layout.deny, layout.focus];
+    for (const rect of frames) {
+      expect(rect.x).toBeGreaterThanOrEqual(0);
+      expect(rect.y).toBeGreaterThanOrEqual(0);
+      expect(rect.x + rect.width).toBeLessThanOrEqual(layout.width);
+      expect(rect.y + rect.height).toBeLessThanOrEqual(layout.height);
+    }
+    expect(layout.preview.y).toBeGreaterThanOrEqual(layout.message.y + layout.message.height);
+    expect(layout.allow.y).toBeGreaterThanOrEqual(layout.message.y + layout.message.height);
+    expect(layout.preview.y).toBeGreaterThanOrEqual(layout.allow.y + layout.allow.height);
+    expect(layout.allow.height).toBeGreaterThanOrEqual(32);
+  }
 });

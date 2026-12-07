@@ -13,6 +13,8 @@ pub struct Settings {
     pub companion: bool,
     #[cfg(target_os = "macos")]
     pub crt: bool,
+    #[cfg(target_os = "macos")]
+    pub speech: bool,
     pub notifications: bool,
     pub glass: String,
     pub glass_opacity: f32,
@@ -34,6 +36,8 @@ impl Default for Settings {
             companion: true,
             #[cfg(target_os = "macos")]
             crt: false,
+            #[cfg(target_os = "macos")]
+            speech: false,
             glass: "off".into(),
             glass_opacity: 0.86,
             notifications: true,
@@ -93,6 +97,8 @@ const ROWS: &[(&str, &str)] = &[
     ("crt", "CRT filter"),
     #[cfg(target_os = "macos")]
     ("companion", "music and caffeinate companion"),
+    #[cfg(target_os = "macos")]
+    ("speech", "speak agent updates locally"),
 ];
 
 impl Settings {
@@ -109,6 +115,8 @@ impl Settings {
             8 => self.crt.to_string(),
             #[cfg(target_os = "macos")]
             9 => self.companion.to_string(),
+            #[cfg(target_os = "macos")]
+            10 => self.speech.to_string(),
             _ => match self.resume {
                 Some(true) => "true".into(),
                 Some(false) => "false".into(),
@@ -153,6 +161,8 @@ impl Settings {
                 "false" => self.companion = false,
                 _ => {}
             },
+            #[cfg(target_os = "macos")]
+            10 => self.speech = v == "true",
             _ => {}
         }
     }
@@ -190,6 +200,8 @@ impl Settings {
             8 => self.crt = !self.crt,
             #[cfg(target_os = "macos")]
             9 => self.companion = !self.companion,
+            #[cfg(target_os = "macos")]
+            10 => self.speech = !self.speech,
             _ => {
                 let opts = Settings::options(row);
                 if opts.is_empty() {
@@ -205,9 +217,9 @@ impl Settings {
     fn shown(&self, row: usize) -> String {
         match (row, self.get(row).as_str()) {
             #[cfg(target_os = "macos")]
-            (8 | 9, "true") => "[x]".into(),
+            (8 | 9 | 10, "true") => "[x]".into(),
             #[cfg(target_os = "macos")]
-            (8 | 9, _) => "[ ]".into(),
+            (8 | 9 | 10, _) => "[ ]".into(),
             (0, "true") => "[x]".into(),
             (0, _) => "[ ]".into(),
             (6, _) => format!("‹ {:.2} ›", self.glass_opacity),
@@ -374,6 +386,8 @@ mod tests {
             companion: true,
             #[cfg(target_os = "macos")]
             crt: false,
+            #[cfg(target_os = "macos")]
+            speech: false,
             glass: "wave".into(),
             glass_opacity: 0.86,
             notifications: false,
@@ -388,7 +402,7 @@ mod tests {
             format!(
                 "notifications=false\nfont_size=18\nfont=Menlo\ntheme=gruvbox\nshell=/bin/bash\nglass=wave\nglass_opacity=0.86\nresume=true\n{}",
                 if cfg!(target_os = "macos") {
-                    "crt=false\ncompanion=true\n"
+                    "crt=false\ncompanion=true\nspeech=false\n"
                 } else {
                     ""
                 }

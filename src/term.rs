@@ -238,7 +238,7 @@ impl Tab {
         };
     }
 
-    fn screen_text(&self) -> String {
+    pub fn screen_text(&self) -> String {
         let term = self.term.lock();
         let mut out = String::new();
         let mut line = None;
@@ -251,6 +251,12 @@ impl Tab {
         }
         out
     }
+
+    pub fn live_screen(&self) -> bool {
+        self.term.lock().grid().display_offset() == 0
+    }
+
+    pub fn foreground_id(&self) -> i32 { self.fg }
 
     /// Label shown on the tab.
     pub fn label(&self) -> String {

@@ -159,7 +159,7 @@
     const expandedWidth = Math.max(352, compactWidth);
     const width = compactWidth + (expandedWidth - compactWidth) * progress;
     const expandedInset = anchor.notchHeight || options.statusHeight || 0;
-    const height = compactHeight + ((options.music === false ? 94 : 196) + expandedInset - compactHeight) * progress;
+    const height = compactHeight + ((options.music === false ? 94 : 196) + (options.sessions ? 28 : 0) + expandedInset - compactHeight) * progress;
     return {
       x: anchor.centre - width / 2,
       y: anchor.top - height,
@@ -237,6 +237,738 @@
     return minutes < 60 ? `${minutes}:${String(seconds % 60).padStart(2, "0")}` : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
   }
 
+  // companion/sessions.ts
+  function permissionDetails(session) {
+    if (!approvalFor(session))
+      return;
+    const lines = session.screen.split(`
+`).map((line) => line.trimEnd());
+    const question = lines.reduce((last, line, index) => /^(Would you like to run the following command\?|Do you want to proceed\?)$/i.test(line.trim()) ? index : last, -1);
+    if (question < 0)
+      return;
+    const option = lines.findIndex((line, index) => index > question && /^[❯›>]?\s*[1-9]\.\s+/.test(line.trim()));
+    if (option < 0)
+      return;
+    const after = lines.slice(question + 1, option);
+    const start = after.findIndex((line) => /^\s*\$ /.test(line));
+    if (start >= 0)
+      return { title: "Run this command?", command: after.slice(start).join(`
+`).replace(/^\s*\$ /, "").trimEnd() };
+    const before = lines.slice(Math.max(0, question - 12), question);
+    const heading = before.reduce((last, line, index) => /^\s*Bash command\s*$/i.test(line) ? index : last, -1);
+    if (heading >= 0) {
+      const command = before.slice(heading + 1).join(`
+`).trim();
+      if (command)
+        return { title: "Run this command?", command };
+    }
+  }
+  function parseSessions(text) {
+    const data = JSON.parse(text);
+    if (!Number.isFinite(data.updated) || !Array.isArray(data.sessions))
+      throw new Error("Invalid sessions");
+    const sessions = [];
+    const ids = new Set;
+    for (const session of data.sessions) {
+      if (!session || !["id", "agent", "label", "cwd", "screen", "token"].every((key) => typeof session[key] === "string") || !/^\d+$/.test(session.id) || !session.token || ids.has(session.id) || !["working", "waiting", "idle"].includes(session.state) || typeof session.done !== "boolean") {
+        throw new Error("Invalid session");
+      }
+      ids.add(session.id);
+      sessions.push(session);
+    }
+    return { updated: data.updated, sessions, speech: data.speech === true };
+  }
+  function freshSessions(snapshot, now) {
+    return now >= snapshot.updated && now - snapshot.updated < 1500;
+  }
+  function approvalFor(session) {
+    if (session.state !== "waiting" || !["claude", "codex"].includes(session.agent))
+      return;
+    const lines = session.screen.split(`
+`).map((line) => line.trim()).filter(Boolean);
+    const tail = lines.slice(-16);
+    const question = tail.findIndex((line) => session.agent === "codex" ? /^Would you like to run the following command\?$/i.test(line) : /^Do you want to proceed\?$/i.test(line));
+    if (question < 0)
+      return;
+    const lastOption = tail.reduce((last, line, index) => /^[❯›>]?\s*[1-9]\.\s+/.test(line) ? index : last, -1);
+    if (lastOption < 0 || tail.slice(lastOption + 1).some((line) => line.toLowerCase().replace(/^press /, "").split(/ · | or /).some((hint) => !["enter to confirm", "esc to cancel", "tab to amend"].includes(hint))))
+      return;
+    const options = tail.slice(question + 1).map((line) => /^([❯›>])?\s*([1-9])\.\s+(.+)$/.exec(line)).filter((match) => match !== null);
+    const allow = options.filter((match) => /^(Yes|Yes, proceed|Yes, just this once)(\s*\(y\))?$/i.test(match[3]));
+    const deny = options.filter((match) => /^(No|No, continue without running it|No, and tell (Codex|Claude) what to do differently)(\s*\((n|esc)\))?$/i.test(match[3]));
+    const selected = options.filter((match) => match[1]);
+    if (allow.length !== 1 || deny.length !== 1 || selected.length !== 1 || options.length < 2 || options.some((match, index) => Number(match[2]) !== index + 1))
+      return;
+    const keys = (option) => {
+      const distance = options.indexOf(option) - options.indexOf(selected[0]);
+      return (distance > 0 ? "\x1B[B" : "\x1B[A").repeat(Math.abs(distance)) + "\r";
+    };
+    return { allow: keys(allow[0]), deny: keys(deny[0]) };
+  }
+  function spokenUpdates(previous, current) {
+    if (!previous)
+      return [];
+    return current.sessions.flatMap((session) => {
+      const before = previous.sessions.find((item) => item.id === session.id && item.agent === session.agent);
+      if (!before)
+        return [];
+      const name = `${session.agent}, ${session.label === session.agent ? session.cwd.split("/").filter(Boolean).pop() || "session" : session.label}`;
+      if (session.state === "waiting" && before.state !== "waiting")
+        return [`${name} needs your input.`];
+      if (session.state === "idle" && before.state === "working")
+        return [`${name} finished.`];
+      return [];
+    });
+  }
+
+  // companion/board-layout.ts
+  function sessionBoardLayout(count, available = { width: 720, height: 720 }) {
+    const width = Math.min(480, available.width - 32);
+    const compact = available.height < 520;
+    const padding = compact ? 16 : 20;
+    const row = compact ? 56 : 64;
+    const gap = compact ? 6 : 8;
+    const headerHeight = compact ? 50 : 68;
+    const detailHeight = compact ? 144 : 184;
+    const footerHeight = compact ? 32 : 44;
+    const fixed = padding * 2 + headerHeight + 12 + detailHeight + footerHeight;
+    const rowsPerPage = Math.max(1, Math.min(3, Math.floor((available.height - 32 - fixed - 24) / (row + gap))));
+    const rows = Math.min(rowsPerPage, Math.max(1, count));
+    const paginated = count > rowsPerPage;
+    const height = fixed + rows * (row + gap) + (paginated ? 24 : 0);
+    let top = padding;
+    const rect = (x, offset, w, h) => ({ x, y: height - offset - h, width: w, height: h });
+    const header = rect(padding + 2, top, width - padding * 2 - 40, 28);
+    const subtitle = rect(padding + 2, top + 32, width - padding * 2 - 40, 20);
+    const close = rect(width - padding - 28, top + 2, 28, 28);
+    top += headerHeight;
+    const sessionRows = Array.from({ length: rows }, (_, i) => rect(padding, top + i * (row + gap), width - padding * 2, row));
+    top += rows * (row + gap);
+    const previous = rect(width - padding - 60, top, 28, paginated ? 24 : 0);
+    const next = rect(width - padding - 28, top, 28, paginated ? 24 : 0);
+    const page = rect(padding + 2, top, width - padding * 2 - 80, paginated ? 20 : 0);
+    top += paginated ? 24 : 0;
+    top += 12;
+    const request = rect(padding, top, width - padding * 2, detailHeight);
+    const info = rect(padding + 16, top + 12, width - padding * 2 - 32, 24);
+    const preview = rect(padding + 16, top + 44, width - padding * 2 - 32, detailHeight - 100);
+    const allow = rect(width - padding - 16 - 128, top + detailHeight - 46, 128, 34);
+    const deny = rect(allow.x - 100, top + detailHeight - 46, 92, 34);
+    const message = rect(padding + 2, height - padding - 28, width - padding * 2 - 160, 24);
+    const focus = rect(width - padding - 144, height - padding - 32, 144, 32);
+    return { width, height, rowsPerPage, header, subtitle, close, sessionRows, previous, next, page, request, info, preview, message, allow, deny, focus };
+  }
+
+  // companion/shell.ts
+  function shellTokens(source) {
+    const tokens = [];
+    let index = 0;
+    let command = true;
+    while (index < source.length) {
+      const start = index;
+      let kind = "plain";
+      const rest = source.slice(index);
+      const whitespace = /^\s+/.exec(rest);
+      const variable = /^\$(?:\{[^}]*\}|[A-Za-z_]\w*|\d+|[?@#!$*-])/.exec(rest);
+      const operator = /^(?:&&|\|\||>>|<<|\$\(|[|;&()<>])/.exec(rest);
+      if (whitespace) {
+        index += whitespace[0].length;
+        if (whitespace[0].includes(`
+`) && source[start - 1] !== "\\")
+          command = true;
+      } else if (source[index] === "#" && (index === 0 || /[\s;|&]/.test(source[index - 1]))) {
+        const end = source.indexOf(`
+`, index);
+        index = end < 0 ? source.length : end;
+        kind = "comment";
+      } else if (source[index] === '"' || source[index] === "'") {
+        const quote = source[index++];
+        while (index < source.length) {
+          if (source[index] === "\\" && quote === '"') {
+            index = Math.min(source.length, index + 2);
+            continue;
+          }
+          if (source[index++] === quote)
+            break;
+        }
+        kind = "string";
+        command = false;
+      } else if (variable) {
+        index += variable[0].length;
+        kind = "variable";
+      } else if (operator) {
+        index += operator[0].length;
+        kind = "operator";
+        command = ["&&", "||", "|", ";", "(", "$(", "&"].includes(operator[0]);
+      } else {
+        while (index < source.length && !/[\s'"$|;&()<>]/.test(source[index])) {
+          if (source[index] === "\\" && index + 1 < source.length)
+            index++;
+          index++;
+        }
+        if (index === start)
+          index++;
+        const word = source.slice(start, index);
+        if (/^[A-Za-z_]\w*=/.test(word))
+          kind = "variable";
+        else if (/^-{1,2}[^-]/.test(word))
+          kind = "flag";
+        else {
+          kind = command ? "command" : "argument";
+          command = ["sudo", "env"].includes(word) && command;
+        }
+      }
+      tokens.push({ start, length: index - start, kind });
+    }
+    return tokens;
+  }
+
+  // companion/board.ts
+  function createSessionBoard(writeAction) {
+    let snapshot = { updated: 0, sessions: [] };
+    let selected;
+    let submitted = "";
+    let outcome = "";
+    let page = 0;
+    let rowsPerPage = 3;
+    let open = false;
+    let reveal = { value: 0, velocity: 0 };
+    let lastFrame = 0;
+    let anchor;
+    let origin = { x: 0, y: 0 };
+    let layoutKey = "";
+    let writeError = "";
+    let lastFocus = -1;
+    let frameKey = "";
+    let commandKey = "";
+    let commandRect;
+    let showingCommand = false;
+    const white = (alpha = 1) => $.NSColor.colorWithCalibratedWhiteAlpha(1, alpha);
+    const colour = (r, g, b, a = 1) => $.NSColor.colorWithCalibratedRedGreenBlueAlpha(r / 255, g / 255, b / 255, a);
+    const blue = () => colour(74, 155, 255);
+    const statusColour = (session) => session.state === "waiting" ? colour(255, 190, 85) : session.state === "working" ? colour(113, 219, 167) : white(0.55);
+    const providerName = (session) => ({ claude: "Claude", codex: "Codex", cursor: "Cursor", grok: "Grok" })[session.agent] ?? session.agent;
+    const providerColour = (session) => session.agent === "claude" ? colour(233, 157, 121) : session.agent === "codex" ? colour(170, 212, 255) : white(0.9);
+    const attributes = (size, weight, ink) => {
+      const values = $.NSMutableDictionary.dictionary;
+      values.setObjectForKey($.NSFont.systemFontOfSizeWeight(size, weight), $.NSFontAttributeName);
+      values.setObjectForKey(ink, $.NSForegroundColorAttributeName);
+      const paragraph = $.NSMutableParagraphStyle.alloc.init;
+      paragraph.lineBreakMode = $.NSLineBreakByTruncatingTail;
+      values.setObjectForKey(paragraph, $.NSParagraphStyleAttributeName);
+      return values;
+    };
+    const drawText = (text2, rect, size, weight, ink) => $(text2).drawInRectWithAttributes(rect, attributes(size, weight, ink));
+    const rounded = (rect, radius) => $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius(rect, radius, radius);
+    const symbolPalette = $.NSMutableArray.array;
+    symbolPalette.addObject(white());
+    const symbol = (name, size = 16) => $.NSImage.imageWithSystemSymbolNameAccessibilityDescription(name, name).imageWithSymbolConfiguration($.NSImageSymbolConfiguration.configurationWithPointSizeWeight(size, $.NSFontWeightMedium)).imageWithSymbolConfiguration($.NSImageSymbolConfiguration.configurationWithPaletteColors(symbolPalette));
+    const symbols = {
+      close: symbol("xmark", 10),
+      previous: symbol("chevron.left", 11),
+      next: symbol("chevron.right", 11),
+      claude: symbol("sparkles", 17),
+      codex: symbol("terminal", 17),
+      cursor: symbol("cursorarrow", 17),
+      grok: symbol("bolt", 17)
+    };
+    ObjC.registerSubclass({ name: "TermiSessionPanel", superclass: "NSPanel", methods: {
+      canBecomeKeyWindow: { types: ["bool", []], implementation() {
+        return true;
+      } }
+    } });
+    const panel = $.TermiSessionPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, 480, 564), $.NSWindowStyleMaskBorderless | $.NSWindowStyleMaskNonactivatingPanel, $.NSBackingStoreBuffered, false);
+    panel.title = "Termi agents";
+    panel.backgroundColor = $.NSColor.clearColor;
+    panel.opaque = false;
+    panel.hasShadow = true;
+    panel.level = $.NSStatusWindowLevel;
+    panel.hidesOnDeactivate = false;
+    panel.collectionBehavior = $.NSWindowCollectionBehaviorCanJoinAllSpaces | $.NSWindowCollectionBehaviorFullScreenAuxiliary;
+    let detailRect;
+    ObjC.registerSubclass({ name: "TermiSessionSurface", superclass: "NSView", methods: {
+      "drawRect:": { implementation() {
+        $.NSGraphicsContext.saveGraphicsState;
+        try {
+          const path = rounded(this.bounds, 28);
+          path.addClip;
+          const solid = Boolean($.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency);
+          const contrast = Boolean($.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast);
+          (solid ? $.NSColor.colorWithCalibratedWhiteAlpha(0.12, 1) : $.NSColor.colorWithCalibratedWhiteAlpha(0.06, 0.18)).setFill;
+          path.fill;
+          if (detailRect) {
+            const detail = rounded($.NSMakeRect(detailRect.x, detailRect.y, detailRect.width, detailRect.height), 18);
+            $.NSColor.colorWithCalibratedWhiteAlpha(0, solid ? 0.3 : 0.16).setFill;
+            detail.fill;
+            white(contrast ? 0.5 : 0.09).setStroke;
+            detail.lineWidth = 0.5;
+            detail.stroke;
+          }
+          if (showingCommand && commandRect) {
+            const well = rounded($.NSMakeRect(commandRect.x, commandRect.y, commandRect.width, commandRect.height), 10);
+            $.NSColor.colorWithCalibratedWhiteAlpha(0, 0.22).setFill;
+            well.fill;
+            white(contrast ? 0.4 : 0.07).setStroke;
+            well.lineWidth = 0.5;
+            well.stroke;
+          }
+          white(contrast ? 0.8 : 0.17).setStroke;
+          path.lineWidth = contrast ? 1.5 : 0.7;
+          path.stroke;
+        } finally {
+          $.NSGraphicsContext.restoreGraphicsState;
+        }
+      } }
+    } });
+    const surface = $.TermiSessionSurface.alloc.initWithFrame($.NSMakeRect(0, 0, 480, 564));
+    const hasLiquidGlass = !$.NSClassFromString("NSGlassEffectView").isNil();
+    const material = hasLiquidGlass ? $.NSGlassEffectView.alloc.initWithFrame(surface.frame) : $.NSVisualEffectView.alloc.initWithFrame(surface.frame);
+    material.appearance = $.NSAppearance.appearanceNamed($.NSAppearanceNameDarkAqua);
+    if (hasLiquidGlass) {
+      material.style = $.NSGlassEffectViewStyleRegular;
+      material.cornerRadius = 28;
+      material.contentView = surface;
+    } else {
+      material.material = $.NSVisualEffectMaterialHUDWindow;
+      material.blendingMode = $.NSVisualEffectBlendingModeBehindWindow;
+      material.state = $.NSVisualEffectStateActive;
+      material.wantsLayer = true;
+      material.layer.cornerRadius = 28;
+      material.layer.masksToBounds = true;
+      material.addSubview(surface);
+    }
+    panel.contentView = material;
+    ObjC.registerSubclass({ name: "TermiSessionButton", superclass: "NSButton", methods: {
+      "drawRect:": { implementation() {
+        try {
+          const bounds = this.bounds;
+          const w = Number(bounds.size.width), h = Number(bounds.size.height), tag = Number(this.tag);
+          const pressed = Boolean(this.cell.isHighlighted);
+          const enabled = Boolean(this.enabled);
+          const focused = panel.isKeyWindow && panel.firstResponder && panel.firstResponder.isEqual(this);
+          if (tag >= 100) {
+            const session = snapshot.sessions[page * rowsPerPage + tag - 100];
+            if (!session)
+              return;
+            const chosen = session.id === selected?.id;
+            const path = rounded($.NSInsetRect(bounds, 0.7, 0.7), 16);
+            (chosen ? colour(100, 160, 240, pressed ? 0.3 : 0.17) : white(pressed ? 0.13 : 0.045)).setFill;
+            path.fill;
+            (chosen ? colour(140, 191, 255, 0.55) : white(0.06)).setStroke;
+            path.lineWidth = chosen ? 1 : 0.5;
+            path.stroke;
+            const iconRect = $.NSMakeRect(12, (h - 34) / 2, 34, 34);
+            providerColour(session).colorWithAlphaComponent(0.12).setFill;
+            rounded(iconRect, 11).fill;
+            const image = symbols[session.agent] || symbols.codex;
+            image.drawInRectFromRectOperationFraction($.NSMakeRect(21, (h - 18) / 2, 18, 18), $.NSZeroRect, $.NSCompositingOperationSourceOver, 0.92);
+            const status = session.state === "waiting" ? "Needs you" : session.state === "working" ? "Working" : "Ready";
+            const statusWidth = session.state === "waiting" ? 77 : 67;
+            const badge = rounded($.NSMakeRect(w - statusWidth - 12, 12, statusWidth, 22), 11);
+            statusColour(session).colorWithAlphaComponent(0.12).setFill;
+            badge.fill;
+            drawText(status, $.NSMakeRect(w - statusWidth - 5, 15, statusWidth - 12, 17), 11, $.NSFontWeightSemibold, statusColour(session));
+            drawText(providerName(session), $.NSMakeRect(58, 11, w - statusWidth - 82, 20), 14, $.NSFontWeightSemibold, white(enabled ? 0.98 : 0.5));
+            drawText(session.label, $.NSMakeRect(58, 33, w - 76, 17), 12, $.NSFontWeightRegular, white(enabled ? 0.65 : 0.4));
+          } else {
+            const primary = tag === 1;
+            const quiet = tag === 3;
+            const path = rounded($.NSInsetRect(bounds, 0.5, 0.5), h / 2);
+            if (!quiet) {
+              (primary ? colour(48, 132, 246, enabled ? pressed ? 0.72 : 1 : 0.22) : white(pressed ? 0.18 : 0.08)).setFill;
+              path.fill;
+              if (!primary) {
+                white(0.09).setStroke;
+                path.lineWidth = 0.5;
+                path.stroke;
+              }
+            }
+            const image = tag === 4 ? symbols.close : tag === 5 ? symbols.previous : tag === 6 ? symbols.next : undefined;
+            if (image)
+              image.drawInRectFromRectOperationFraction($.NSMakeRect((w - 12) / 2, (h - 12) / 2, 12, 12), $.NSZeroRect, $.NSCompositingOperationSourceOver, enabled ? 0.75 : 0.25);
+            else {
+              const text2 = ObjC.unwrap(this.title);
+              const attrs = attributes(13, primary ? $.NSFontWeightSemibold : $.NSFontWeightMedium, white(enabled ? primary ? 1 : 0.83 : 0.3));
+              const size = $(text2).sizeWithAttributes(attrs);
+              $(text2).drawInRectWithAttributes($.NSMakeRect((w - Number(size.width)) / 2, (h - Number(size.height)) / 2, Number(size.width) + 1, Number(size.height)), attrs);
+            }
+          }
+          if (focused) {
+            const path = rounded($.NSInsetRect(bounds, 1.5, 1.5), tag >= 100 ? 15 : h / 2);
+            blue().setStroke;
+            path.lineWidth = 2;
+            path.stroke;
+          }
+        } catch (error) {
+          console.log("termi session drawing: " + String(error));
+        }
+      } }
+    } });
+    const label = (size, weight, alpha = 1) => {
+      const field = $.NSTextField.labelWithString("");
+      field.font = $.NSFont.systemFontOfSizeWeight(size, weight);
+      field.textColor = white(alpha);
+      field.lineBreakMode = $.NSLineBreakByTruncatingTail;
+      surface.addSubview(field);
+      return field;
+    };
+    const heading = label(22, $.NSFontWeightSemibold);
+    heading.stringValue = "Agent sessions";
+    const subtitle = label(13, $.NSFontWeightMedium, 0.62);
+    const info = label(15, $.NSFontWeightSemibold);
+    const message = label(11, $.NSFontWeightMedium, 0.6);
+    const pageLabel = label(11, $.NSFontWeightMedium, 0.55);
+    const command = $.NSTextView.alloc.initWithFrame($.NSMakeRect(0, 0, 400, 84));
+    command.editable = false;
+    command.selectable = true;
+    command.drawsBackground = false;
+    command.font = $.NSFont.monospacedSystemFontOfSizeWeight(12, $.NSFontWeightRegular);
+    command.textColor = white(0.85);
+    command.textContainerInset = $.NSMakeSize(10, 8);
+    command.textContainer.lineFragmentPadding = 0;
+    command.horizontallyResizable = false;
+    command.verticallyResizable = true;
+    command.autoresizingMask = $.NSViewWidthSizable;
+    command.textContainer.widthTracksTextView = true;
+    const scroll = $.NSScrollView.alloc.initWithFrame(command.frame);
+    scroll.documentView = command;
+    scroll.drawsBackground = false;
+    scroll.hasVerticalScroller = true;
+    scroll.autohidesScrollers = true;
+    scroll.borderType = $.NSNoBorder;
+    scroll.setAccessibilityLabel("Requested command");
+    surface.addSubview(scroll);
+    const dismiss = () => {
+      open = false;
+    };
+    const send = (action) => {
+      try {
+        writeAction(action);
+        writeError = "";
+        return true;
+      } catch {
+        writeError = "Connection unavailable";
+        refresh();
+        return false;
+      }
+    };
+    const select = (session) => {
+      if (!session)
+        return;
+      selected = session;
+      page = Math.floor(snapshot.sessions.indexOf(session) / rowsPerPage);
+      writeError = "";
+      command.scrollRangeToVisible($.NSMakeRange(0, 0));
+    };
+    const respond = (choice) => {
+      const current = snapshot.sessions.find((session) => session.id === selected?.id);
+      const approval = current && approvalFor(current);
+      if (!open || !selected || !current || current.token !== selected.token || submitted === current.token || !approval || !permissionDetails(current) || !freshSessions(snapshot, Date.now()))
+        return;
+      if (!send({ kind: "respond", id: current.id, token: current.token, screen: current.screen, keys: approval[choice] }))
+        return;
+      submitted = current.token;
+      outcome = "Sending response…";
+      refresh();
+    };
+    ObjC.registerSubclass({ name: "TermiSessionActions", superclass: "NSObject", methods: {
+      "act:": { types: ["void", ["id"]], implementation(sender) {
+        const tag = Number(sender.tag);
+        if (tag >= 100 && tag < 103)
+          select(snapshot.sessions[page * rowsPerPage + tag - 100]);
+        else if (tag === 1)
+          respond("allow");
+        else if (tag === 2)
+          respond("deny");
+        else if (tag === 3 && selected) {
+          if (send({ kind: "focus", id: selected.id }))
+            dismiss();
+        } else if (tag === 4)
+          dismiss();
+        else if (tag === 5)
+          page = Math.max(0, page - 1);
+        else if (tag === 6)
+          page = Math.min(Math.max(0, Math.ceil(snapshot.sessions.length / rowsPerPage) - 1), page + 1);
+        refresh();
+        if (tag >= 100)
+          focusSelected();
+      } }
+    } });
+    const actions = $.TermiSessionActions.alloc.init;
+    const button = (title, tag, accessibility = title) => {
+      const control = $.TermiSessionButton.buttonWithTitleTargetAction(title, actions, "act:");
+      control.tag = tag;
+      control.bordered = false;
+      control.refusesFirstResponder = false;
+      control.focusRingType = $.NSFocusRingTypeNone;
+      control.setButtonType($.NSButtonTypeMomentaryChange);
+      control.cell.highlightsBy = $.NSChangeBackgroundCellMask;
+      control.setAccessibilityLabel(accessibility);
+      surface.addSubview(control);
+      return control;
+    };
+    const rows = Array.from({ length: 3 }, (_, i) => button("", 100 + i));
+    const allow = button("Allow once  ⌘↵", 1, "Allow this permission once, Command Return");
+    const deny = button("Deny  ⌘⌫", 2, "Deny this permission, Command Delete");
+    allow.keyEquivalent = "\r";
+    allow.keyEquivalentModifierMask = $.NSEventModifierFlagCommand;
+    deny.keyEquivalent = "\b";
+    deny.keyEquivalentModifierMask = $.NSEventModifierFlagCommand;
+    const focus = button("Open in Termi ↗", 3, "Open selected pane in Termi");
+    const close = button("", 4, "Close agent sessions, Escape");
+    const previous = button("", 5, "Previous agent sessions");
+    const next = button("", 6, "Next agent sessions");
+    const controls = [close, ...rows, previous, next, command, allow, deny, focus];
+    const position = (view, rect) => {
+      view.frame = $.NSMakeRect(rect.x, rect.y, rect.width, rect.height);
+    };
+    const texts = new WeakMap;
+    const text = (field, value) => {
+      if (texts.get(field) !== value) {
+        field.stringValue = value;
+        texts.set(field, value);
+      }
+    };
+    const arrange = () => {
+      let display = $.NSScreen.mainScreen;
+      const displays = $.NSScreen.screens;
+      if (anchor)
+        for (let i = 0;i < Number(displays.count); i++) {
+          const candidate = displays.objectAtIndex(i), bounds = candidate.frame;
+          if (anchor.centre >= Number(bounds.origin.x) && anchor.centre < Number(bounds.origin.x) + Number(bounds.size.width) && anchor.top > Number(bounds.origin.y) && anchor.top <= Number(bounds.origin.y) + Number(bounds.size.height))
+            display = candidate;
+        }
+      const visible = display.visibleFrame;
+      const available = { width: Number(visible.size.width), height: anchor ? Math.min(Number(visible.size.height), anchor.top - Number(visible.origin.y)) : Number(visible.size.height) };
+      const layout = sessionBoardLayout(snapshot.sessions.length, available);
+      rowsPerPage = layout.rowsPerPage;
+      origin = {
+        x: Math.max(Number(visible.origin.x) + 16, Math.min((anchor?.centre ?? Number(visible.origin.x) + Number(visible.size.width) / 2) - layout.width / 2, Number(visible.origin.x) + Number(visible.size.width) - layout.width - 16)),
+        y: anchor ? anchor.top - layout.height - 8 : Number(visible.origin.y) + (Number(visible.size.height) - layout.height) / 2
+      };
+      const key = `${layout.width}:${layout.height}:${layout.sessionRows.length}:${layout.rowsPerPage}`;
+      if (key !== layoutKey) {
+        panel.setContentSize($.NSMakeSize(layout.width, layout.height));
+        material.frame = surface.frame = $.NSMakeRect(0, 0, layout.width, layout.height);
+        for (const [view, rect] of [
+          [heading, layout.header],
+          [subtitle, layout.subtitle],
+          [close, layout.close],
+          [previous, layout.previous],
+          [next, layout.next],
+          [pageLabel, layout.page],
+          [info, layout.info],
+          [scroll, layout.preview],
+          [message, layout.message],
+          [allow, layout.allow],
+          [deny, layout.deny],
+          [focus, layout.focus]
+        ])
+          position(view, rect);
+        command.setFrameSize($.NSMakeSize(layout.preview.width, Math.max(layout.preview.height, Number(command.frame.size.height))));
+        layout.sessionRows.forEach((rect, i) => position(rows[i], rect));
+        detailRect = layout.request;
+        commandRect = layout.preview;
+        surface.needsDisplay = true;
+        layoutKey = key;
+      }
+      previous.hidden = next.hidden = pageLabel.hidden = snapshot.sessions.length <= rowsPerPage;
+      return layout;
+    };
+    function refresh() {
+      const layout = arrange(), fresh = freshSessions(snapshot, Date.now()), sessions = snapshot.sessions;
+      page = Math.min(page, Math.max(0, Math.ceil(sessions.length / rowsPerPage) - 1));
+      const waiting = sessions.filter((session) => session.state === "waiting").length;
+      text(subtitle, !fresh ? "Connection unavailable" : waiting ? `${waiting} ${waiting === 1 ? "session needs" : "sessions need"} your attention` : `${sessions.length} ${sessions.length === 1 ? "session" : "sessions"} · Everything up to date`);
+      text(pageLabel, `${page * rowsPerPage + 1}–${Math.min(sessions.length, (page + 1) * rowsPerPage)} of ${sessions.length}`);
+      rows.forEach((row, i) => {
+        const session = sessions[page * rowsPerPage + i];
+        row.hidden = !session || i >= layout.sessionRows.length;
+        row.enabled = fresh;
+        row.needsDisplay = true;
+        row.setAccessibilityLabel(session ? `${session.id === selected?.id ? "Selected, " : ""}${providerName(session)}, ${session.label}, ${session.state}, ${session.cwd}` : "");
+        row.toolTip = session ? `${session.label}
+${session.cwd}` : "";
+      });
+      const current = sessions.find((session) => session.id === selected?.id);
+      const unchanged = current && current.token === selected?.token;
+      const details = selected && permissionDetails(selected);
+      const actionable = Boolean(fresh && unchanged && submitted !== current?.token && details);
+      allow.enabled = deny.enabled = actionable;
+      allow.hidden = deny.hidden = !details;
+      focus.enabled = Boolean(fresh && current);
+      previous.enabled = page > 0;
+      next.enabled = (page + 1) * rowsPerPage < sessions.length;
+      text(info, !sessions.length ? "No active sessions" : !selected ? "Choose a session" : details ? details.title : current?.state === "working" ? `${providerName(current)} is working` : current?.state === "waiting" ? "Your input is needed" : "Ready when you are");
+      const body = details ? details.command : !sessions.length ? "Start an agent in Termi. It will appear here automatically." : !selected ? "Follow progress and review requests without switching windows." : current?.state === "waiting" ? "Open this session in Termi to respond to the request." : current?.state === "working" ? `${selected.label}
+
+You can keep working. We’ll let you know when you’re needed.` : `${selected.label}
+
+Open the session to continue your work.`;
+      const nextCommandKey = `${details ? "shell" : "text"}:${body}`;
+      if (nextCommandKey !== commandKey) {
+        showingCommand = Boolean(details);
+        const base = $.NSMutableDictionary.dictionary;
+        base.setObjectForKey(details ? $.NSFont.monospacedSystemFontOfSizeWeight(13, $.NSFontWeightRegular) : $.NSFont.systemFontOfSizeWeight(13, $.NSFontWeightRegular), $.NSFontAttributeName);
+        base.setObjectForKey(white(0.9), $.NSForegroundColorAttributeName);
+        command.textStorage.beginEditing;
+        command.textStorage.setAttributedString($.NSAttributedString.alloc.init.initWithStringAttributes(body, base));
+        if (details) {
+          const colours = {
+            plain: white(0.9),
+            command: colour(131, 203, 255),
+            argument: white(0.9),
+            flag: colour(210, 180, 255),
+            string: colour(255, 211, 142),
+            variable: colour(128, 224, 184),
+            operator: colour(255, 160, 169),
+            comment: colour(160, 174, 191)
+          };
+          for (const token of shellTokens(body))
+            command.textStorage.addAttributeValueRange($.NSForegroundColorAttributeName, colours[token.kind], $.NSMakeRange(token.start, token.length));
+        }
+        command.textStorage.endEditing;
+        commandKey = nextCommandKey;
+        surface.needsDisplay = true;
+      }
+      text(message, writeError || (!fresh ? "Reconnecting…" : !current && selected ? "Session closed" : submitted === selected?.token ? outcome : selected && !unchanged ? "Request changed. Review again." : selected ? selected.cwd : "All sessions in one place"));
+      message.toolTip = selected?.cwd || "";
+      controls.filter((control) => control !== command).forEach((control) => {
+        control.needsDisplay = true;
+      });
+    }
+    function focusSelected() {
+      const index = snapshot.sessions.findIndex((session) => session.id === selected?.id);
+      if (index >= 0)
+        panel.makeFirstResponder(rows[index % rowsPerPage]);
+    }
+    const api = {
+      update(value) {
+        snapshot = value;
+        refresh();
+      },
+      result(value) {
+        if (value.token === submitted) {
+          outcome = value.sent ? "Response sent" : "Response rejected";
+          refresh();
+        }
+      },
+      show(value) {
+        anchor = value;
+        if (!selected || !snapshot.sessions.some((session) => session.id === selected?.id))
+          select(snapshot.sessions.find((session) => session.state === "waiting") || snapshot.sessions[0]);
+        open = true;
+        refresh();
+        lastFrame = Date.now();
+        panel.alphaValue = reveal.value;
+        panel.setFrameOrigin($.NSMakePoint(origin.x, origin.y + 8 * (1 - reveal.value)));
+        panel.makeKeyAndOrderFront(null);
+        focusSelected();
+      },
+      anchor(value) {
+        if (panel.isVisible && (anchor?.centre !== value.centre || anchor?.top !== value.top)) {
+          anchor = value;
+          arrange();
+        }
+      },
+      isVisible() {
+        return Boolean(panel.isVisible);
+      },
+      tick(now, reduced) {
+        if (!panel.isVisible)
+          return false;
+        reveal = advanceReveal(reveal, open, (now - (lastFrame || now)) / 1000, reduced, 24);
+        lastFrame = now;
+        const frame = `${origin.x}:${origin.y}:${reveal.value}`;
+        if (frame !== frameKey) {
+          panel.alphaValue = reveal.value;
+          panel.setFrameOrigin($.NSMakePoint(origin.x, origin.y + (reduced ? 0 : 8 * (1 - reveal.value))));
+          frameKey = frame;
+        }
+        const focus2 = controls.findIndex((control) => panel.firstResponder && panel.firstResponder.isEqual(control));
+        if (focus2 !== lastFocus) {
+          controls.filter((control) => control !== command).forEach((control) => {
+            control.needsDisplay = true;
+          });
+          lastFocus = focus2;
+        }
+        if (!open && reveal.value === 0)
+          panel.orderOut(null);
+        return reveal.value !== (open ? 1 : 0);
+      },
+      close() {
+        open = false;
+        reveal = { value: 0, velocity: 0 };
+        panel.orderOut(null);
+      },
+      snapshot(path) {
+        const bitmap = material.bitmapImageRepForCachingDisplayInRect(material.bounds);
+        material.cacheDisplayInRectToBitmapImageRep(material.bounds, bitmap);
+        bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary).writeToFileAtomically(path, true);
+      },
+      smokeSelect(index) {
+        rows[index].performClick(null);
+      },
+      smokePress(path) {
+        allow.highlight(true);
+        api.snapshot(path);
+        allow.highlight(false);
+      },
+      smokeState() {
+        return {
+          allow: Boolean(allow.enabled),
+          deny: Boolean(deny.enabled),
+          message: ObjC.unwrap(message.stringValue),
+          selected: selected?.id,
+          height: Number(panel.frame.size.height),
+          rowsPerPage,
+          previousHidden: Boolean(previous.hidden),
+          alpha: Number(panel.alphaValue),
+          visible: Boolean(panel.isVisible),
+          focused: controls.findIndex((control) => panel.firstResponder && panel.firstResponder.isEqual(control)),
+          hasLiquidGlass,
+          terminalPreview: false
+        };
+      },
+      handleEvent(event) {
+        const window = Number(event.windowNumber);
+        if (!panel.isVisible || window !== Number(panel.windowNumber) && !(window === 0 && panel.isKeyWindow) || Number(event.type) !== Number($.NSEventTypeKeyDown))
+          return false;
+        const key = Number(event.keyCode);
+        const modifiers = Number(event.modifierFlags) & (Number($.NSEventModifierFlagCommand) | Number($.NSEventModifierFlagShift) | Number($.NSEventModifierFlagControl) | Number($.NSEventModifierFlagOption));
+        if (key === 53 || modifiers === Number($.NSEventModifierFlagCommand) && key === 13) {
+          dismiss();
+          return true;
+        }
+        if (modifiers === 0 && [125, 126].includes(key) && !panel.firstResponder.isEqual(command) && freshSessions(snapshot, Date.now())) {
+          const index = snapshot.sessions.findIndex((session) => session.id === selected?.id);
+          select(snapshot.sessions[Math.max(0, Math.min(snapshot.sessions.length - 1, index + (key === 125 ? 1 : -1)))]);
+          refresh();
+          focusSelected();
+          return true;
+        }
+        if ((modifiers === 0 || modifiers === Number($.NSEventModifierFlagShift)) && key === 48) {
+          const available = controls.filter((control) => !control.hidden && (control === command || control.enabled));
+          const index = available.findIndex((control) => panel.firstResponder.isEqual(control));
+          panel.makeFirstResponder(available[(index + (modifiers ? -1 : 1) + available.length) % available.length]);
+          return true;
+        }
+        if (modifiers !== Number($.NSEventModifierFlagCommand))
+          return false;
+        if (key === 36) {
+          respond("allow");
+          return true;
+        }
+        if (key === 51) {
+          respond("deny");
+          return true;
+        }
+        return false;
+      }
+    };
+    return api;
+  }
+
   // companion/native.ts
   function run(argv) {
     ObjC.import("AppKit");
@@ -269,6 +1001,9 @@ function run() { return readMedia(''); }`);
     let artworkStarted = 0;
     let lastPoll = 0;
     let lastTaskPoll = 0;
+    let sessionSnapshot;
+    let speechTask;
+    let pendingSpeech = "";
     let taskAgeSeeded = false;
     let measuredDuration = "";
     let timerTextWidth = 0;
@@ -302,8 +1037,9 @@ function run() { return readMedia(''); }`);
     let testStage = 0;
     let testButton = 0;
     let testStarted = 0;
+    let boardTested = false;
     const selfTest = argv.includes("--self-test");
-    const reviewDeadline = argv.includes("--review") ? Date.now() + 60000 : Infinity;
+    const reviewDeadline = argv.includes("--review") ? Date.now() + (argv.includes("--recording-preview") ? 600000 : 60000) : Infinity;
     const tasks = [];
     const font = $.NSFont.systemFontOfSizeWeight(12, $.NSFontWeightRegular);
     const colour = (rgb, alpha = 1) => $.NSColor.colorWithCalibratedRedGreenBlueAlpha(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, alpha);
@@ -326,6 +1062,7 @@ function run() { return readMedia(''); }`);
       return handle;
     };
     const text = (result) => ObjC.unwrap($.NSString.alloc.initWithDataEncoding(result.pipe.fileHandleForReading.readDataToEndOfFile, $.NSUTF8StringEncoding));
+    const board = createSessionBoard((action) => write(`${directory}/action`, JSON.stringify(action)));
     ObjC.registerSubclass({
       name: "TermiCompanionActions",
       superclass: "NSObject",
@@ -351,6 +1088,11 @@ function run() { return readMedia(''); }`);
               pinned = !pinned;
             else if (action === 31)
               stopped = true;
+            else if (action === 32)
+              board.show({
+                centre: Number(panel.frame.origin.x) + Number(panel.frame.size.width) / 2,
+                top: Number(panel.frame.origin.y)
+              });
           } catch (error) {
             status = String(error);
           }
@@ -385,9 +1127,18 @@ function run() { return readMedia(''); }`);
               gradientKey = key;
             }
             gradient.drawInRectAngle(bounds, 25 + Math.sin(phase) * 70);
+            if ($.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency || $.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast) {
+              $.NSColor.blackColor.setFill;
+              path.fill;
+            }
             if (cameraWidth > 0) {
               $.NSColor.blackColor.setFill;
               $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius($.NSMakeRect((panelWidth - cameraWidth) / 2, height - contentTop, cameraWidth, contentTop + 10), 10, 10).fill;
+            }
+            if ($.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast) {
+              $.NSColor.whiteColor.setStroke;
+              path.lineWidth = 1;
+              path.stroke;
             }
           } catch (error) {
             if (drawingError !== String(error))
@@ -513,6 +1264,9 @@ function run() { return readMedia(''); }`);
     taskTimer.font = $.NSFont.monospacedDigitSystemFontOfSizeWeight(11, $.NSFontWeightMedium);
     taskTimer.alignment = $.NSTextAlignmentCenter;
     taskTimer.toolTip = "Agent task elapsed time";
+    const waitingButton = button("", 32, "Review agents that need your input");
+    waitingButton.font = taskTimer.font;
+    waitingButton.alignment = $.NSTextAlignmentCenter;
     const timerAttributes = $.NSMutableDictionary.dictionary;
     timerAttributes.setObjectForKey(taskTimer.font, $.NSFontAttributeName);
     const agentAvatar = $.TermiAgentAvatar.alloc.initWithFrame($.NSMakeRect(0, 0, 32, 22));
@@ -529,6 +1283,8 @@ function run() { return readMedia(''); }`);
     const next = button("", 12, "Next track", "forward.end.fill");
     const pin = button("", 30, "Keep panel expanded", "pin");
     const quit = button("", 31, "Hide companion until Termi restarts", "xmark");
+    const sessionsButton = button("agents", 32, "Inspect agent sessions and permissions");
+    sessionsButton.font = $.NSFont.monospacedSystemFontOfSizeWeight(11, $.NSFontWeightRegular);
     const playImage = symbolImage("play.fill", "Play", 20);
     const pauseImage = symbolImage("pause.fill", "Pause", 20);
     const pinImage = symbolImage("pin", "Keep panel expanded", 12);
@@ -666,6 +1422,32 @@ end timeout`]);
           motionStarted = now;
         if (now - lastTaskPoll > 250) {
           try {
+            const data = $.NSString.stringWithContentsOfFileEncodingError(`${directory}/sessions`, $.NSUTF8StringEncoding, null);
+            const next2 = parseSessions(data && !data.isNil() ? ObjC.unwrap(data) : "{}");
+            if (!freshSessions(next2, now))
+              throw new Error("Stale sessions");
+            if (next2.speech) {
+              const updates = spokenUpdates(sessionSnapshot, next2);
+              if (updates.length)
+                pendingSpeech = updates.slice(0, 3).join(" ").slice(0, 320);
+            } else {
+              pendingSpeech = "";
+              stop(speechTask);
+              speechTask = undefined;
+            }
+            sessionSnapshot = next2;
+            board.update(next2);
+            const result = $.NSString.stringWithContentsOfFileEncodingError(`${directory}/action-result`, $.NSUTF8StringEncoding, null);
+            if (result && !result.isNil())
+              board.result(JSON.parse(ObjC.unwrap(result)));
+          } catch {
+            sessionSnapshot = undefined;
+            pendingSpeech = "";
+            stop(speechTask);
+            speechTask = undefined;
+            board.update({ updated: 0, sessions: [] });
+          }
+          try {
             const data = $.NSString.stringWithContentsOfFileEncodingError(`${directory}/tasks`, $.NSUTF8StringEncoding, null);
             taskSnapshot = parseTasks(data && !data.isNil() ? ObjC.unwrap(data) : "");
             taskClocks = reconcileTasks(taskClocks, taskSnapshot, now);
@@ -681,17 +1463,80 @@ end timeout`]);
           }
           lastTaskPoll = now;
         }
+        if (argv.includes("--self-test-sessions") && !boardTested && sessionSnapshot) {
+          const fixture = sessionSnapshot;
+          board.show();
+          const key = (code, modifiers = 0, characters = "") => $.NSEvent.keyEventWithTypeLocationModifierFlagsTimestampWindowNumberContextCharactersCharactersIgnoringModifiersIsARepeatKeyCode($.NSEventTypeKeyDown, $.NSMakePoint(0, 0), modifiers, $.NSProcessInfo.processInfo.systemUptime, $.NSApp.keyWindow.windowNumber, null, characters, characters, false, code);
+          board.tick(now + 80, false);
+          const appearing = board.smokeState().alpha;
+          if (!(appearing > 0 && appearing < 1))
+            throw new Error("Board entrance did not spring from its current value");
+          board.handleEvent(key(53));
+          board.tick(now + 96, false);
+          if (Math.abs(board.smokeState().alpha - appearing) > 0.3)
+            throw new Error("Interrupted board entrance jumped");
+          board.show();
+          board.tick(now + 112, true);
+          if (board.smokeState().alpha !== 1)
+            throw new Error("Reduce Motion must present board without travel");
+          if (!board.smokeState().previousHidden)
+            throw new Error("One session must not show pagination");
+          board.handleEvent(key(125));
+          if (board.smokeState().selected !== fixture.sessions[0].id)
+            throw new Error("Arrow keys did not select a session");
+          const focusBefore = board.smokeState().focused;
+          board.handleEvent(key(48));
+          if (board.smokeState().focused === focusBefore)
+            throw new Error("Tab did not move keyboard focus");
+          board.smokeSelect(0);
+          if (!board.smokeState().allow || !board.smokeState().deny)
+            throw new Error("Permission controls unavailable");
+          board.smokePress(`${directory}/board-pressed.png`);
+          if (!board.handleEvent(key(36, $.NSEventModifierFlagCommand, "\r")) || board.smokeState().allow)
+            throw new Error("Keyboard permission not consumed once");
+          const changed = { ...fixture, sessions: fixture.sessions.map((session) => ({ ...session, token: session.token + "-next" })) };
+          board.update(changed);
+          if (board.smokeState().allow)
+            throw new Error("Changed prompt stayed enabled");
+          board.smokeSelect(0);
+          if (!board.smokeState().allow)
+            throw new Error("Review did not enable next prompt");
+          board.update({ ...changed, updated: now - 2000 });
+          if (board.smokeState().allow || board.smokeState().deny)
+            throw new Error("Stale connection stayed enabled");
+          board.update(changed);
+          board.smokeSelect(0);
+          board.snapshot(`${directory}/board.png`);
+          board.update({ ...changed, sessions: Array.from({ length: 8 }, (_, i) => ({ ...changed.sessions[0], id: String(i + 1), label: `Session ${i + 1}` })) });
+          if (board.smokeState().previousHidden)
+            throw new Error("Multiple pages must expose navigation");
+          board.handleEvent(key(53));
+          board.tick(now + 128, true);
+          if (board.smokeState().visible)
+            throw new Error("Escape did not dismiss board with Reduce Motion");
+          write(`${directory}/sessions-smoke-test`, "native selection, keyboard focus, approvals, stale guards, pagination, interruptible motion and Reduce Motion: passed");
+          boardTested = true;
+          stopped = true;
+        }
+        if (pendingSpeech && !speechTask?.isRunning) {
+          speechTask = launch("/usr/bin/say", ["--", pendingSpeech]).task;
+          pendingSpeech = "";
+        }
         const taskDuration = elapsedTask(activeTask(taskClocks, taskSnapshot.active), now);
-        if (taskDuration !== measuredDuration) {
-          timerTextWidth = Number($(taskDuration).sizeWithAttributes(timerAttributes).width);
-          measuredDuration = taskDuration;
+        const waiting = sessionSnapshot?.sessions.filter((session) => session.state === "waiting").length ?? 0;
+        const compactStatus = waiting ? `! ${waiting}` : taskDuration;
+        if (compactStatus !== measuredDuration) {
+          timerTextWidth = Number($(compactStatus).sizeWithAttributes(timerAttributes).width);
+          measuredDuration = compactStatus;
         }
         const music = musicPresentation(track, hasArtwork);
+        const hasSessions = Boolean(sessionSnapshot?.sessions.length);
         const geometryOptions = {
           music: music.visible,
-          activity: music.visible || Boolean(taskDuration) || Boolean(awake),
-          statusWidth: taskDuration ? agentStatusLayout(352, timerTextWidth, 0, 0).requiredWing : 0,
-          statusHeight: taskDuration ? 26 : 0
+          sessions: hasSessions,
+          activity: music.visible || Boolean(taskDuration) || Boolean(awake) || hasSessions,
+          statusWidth: compactStatus ? agentStatusLayout(352, timerTextWidth, 0, 0).requiredWing : 0,
+          statusHeight: compactStatus ? 26 : 0
         };
         if (taskDuration) {
           try {
@@ -728,7 +1573,7 @@ end timeout`]);
         if (Number(pointer.x) >= current.x && Number(pointer.x) <= current.x + current.width && Number(pointer.y) >= current.y && Number(pointer.y) <= anchor.top) {
           hoverUntil = now + 350;
         }
-        expanded = pinned || now < hoverUntil;
+        expanded = pinned || board.isVisible() || now < hoverUntil;
         if (motionStarted)
           expanded = now - motionStarted >= 200 && now - motionStarted < 1600;
         const dt = (now - lastFrame) / 1000;
@@ -760,6 +1605,8 @@ end timeout`]);
           surface.frame = $.NSMakeRect(0, 0, panelWidth, height);
           lastWindowFrame = windowFrame;
         }
+        board.anchor({ centre: geometry.x + panelWidth / 2, top: geometry.y });
+        const boardAnimating = board.tick(now, reduced);
         const draw = `${windowFrame}:${reveal.value.toFixed(3)}:${materialReveal.value.toFixed(3)}:${Math.floor(now / 1000)}:${paletteWire(track, palette)}`;
         if (draw !== lastDraw || expanded && track?.playing && !reduced) {
           if (hasLiquidGlass)
@@ -783,7 +1630,7 @@ end timeout`]);
         pin.image = pinned ? pinnedImage : pinImage;
         pin.toolTip = awake ? `Caffeinate ${remaining(awake, now)}. Click to pin panel.` : "Keep panel expanded";
         textValue(compactAwake, awake?.until === null ? "awake" : remaining(awake, now));
-        compactAwake.hidden = !awake || Boolean(taskDuration);
+        compactAwake.hidden = !awake || Boolean(compactStatus);
         compactAwake.toolTip = "Caffeinate remaining time";
         frame(cover, 20, 12, 48, 48);
         frame(title, 84, 16, 208, 21);
@@ -796,11 +1643,15 @@ end timeout`]);
         frame(awakeLabel, 20, music.visible ? 122 : 18, 280, 18);
         awakeButtons.forEach((b, i) => frame(b, 12 + i * 58, music.visible ? 145 : 46, 54, 28));
         frame(quit, 306, music.visible ? 145 : 46, 34, 28);
+        frame(sessionsButton, 20, music.visible ? 190 : 88, 312, 24);
+        sessionsButton.title = `agents ${sessionSnapshot?.sessions.length ?? 0}${waiting ? `  ! ${waiting} waiting` : ""}`;
         const contentOpacity = Math.max(0, Math.min(1, (reveal.value - 0.3) / 0.6));
         detailed.forEach((view) => {
           view.hidden = contentOpacity === 0;
           view.alphaValue = contentOpacity;
         });
+        sessionsButton.hidden = !hasSessions || contentOpacity === 0;
+        sessionsButton.alphaValue = contentOpacity;
         pin.hidden = contentOpacity === 0;
         title.hidden = !music.visible || anchor.notchHeight > 0 && contentOpacity === 0;
         title.alphaValue = pin.alphaValue = anchor.notchHeight > 0 ? contentOpacity : 1;
@@ -814,7 +1665,7 @@ end timeout`]);
           position(compactAwake, panelWidth - 52, height - (anchor.notchHeight + 18) / 2, 44, 18);
           compactAwake.alphaValue = 1 - reveal.value;
           position(compactMusic, panelWidth - 36, height - (anchor.notchHeight + 18) / 2, 18, 18);
-          compactMusic.hidden = Boolean(awake) || Boolean(taskDuration) || !track?.playing || reveal.value > 0.9;
+          compactMusic.hidden = Boolean(awake) || Boolean(compactStatus) || !track?.playing || reveal.value > 0.9;
           compactMusic.alphaValue = 1 - reveal.value;
         } else {
           position(compactAwake, panelWidth - 62, height - 31, 56, 18);
@@ -823,7 +1674,7 @@ end timeout`]);
           const progress = reveal.value;
           const status2 = agentStatusLayout(panelWidth, timerTextWidth, 0, progress);
           const compactTitleX = music.artworkVisible ? 44 : 16;
-          const right = taskDuration ? status2.avatarX - 8 : awake ? panelWidth - 86 : panelWidth - 12;
+          const right = compactStatus ? status2.avatarX - 8 : awake ? panelWidth - 86 : panelWidth - 12;
           const titleX = compactTitleX + (84 + contentShift - compactTitleX) * progress;
           const titleWidth = Math.max(0, right - compactTitleX) * (1 - progress) + 208 * progress;
           position(title, titleX, height - contentTop - (13 + 3 * progress) - 21, titleWidth, 21);
@@ -831,10 +1682,14 @@ end timeout`]);
           position(cover, 12 + (8 + contentShift) * progress, height - contentTop - (8 + 4 * progress) - coverSize, coverSize, coverSize);
         }
         textValue(taskTimer, taskDuration);
-        taskTimer.hidden = !taskDuration;
-        agentAvatar.hidden = !taskDuration || !avatar;
+        taskTimer.hidden = !taskDuration || waiting > 0;
+        waitingButton.hidden = waiting === 0;
+        waitingButton.title = compactStatus;
+        waitingButton.setAccessibilityLabel(`${waiting} agents need your input. Open agent sessions.`);
+        agentAvatar.hidden = !taskDuration || !avatar || waiting > 0;
         const statusLayout = agentStatusLayout(panelWidth, timerTextWidth, anchor.notchHeight, reveal.value);
         position(taskTimer, statusLayout.timerX, height - statusLayout.top - 18, statusLayout.timerWidth, 18);
+        position(waitingButton, statusLayout.timerX - 4, height - statusLayout.top - 23, statusLayout.timerWidth + 8, 28);
         position(agentAvatar, statusLayout.avatarX, height - statusLayout.top - 20, 32, 22);
         agentAvatar.needsDisplay = Boolean(taskDuration);
         previous.enabled = play.enabled = next.enabled = Boolean(track);
@@ -916,19 +1771,20 @@ end timeout`]);
           const bitmap = material.bitmapImageRepForCachingDisplayInRect(material.bounds);
           material.cacheDisplayInRectToBitmapImageRep(material.bounds, bitmap);
           bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary).writeToFileAtomically(`${directory}/panel.png`, true);
-          write(`${directory}/state.json`, JSON.stringify({ track, palette, expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, avatarCommands: avatar?.commands?.length ?? 0, musicVisible: music.visible, artworkVisible: music.artworkVisible }));
+          write(`${directory}/state.json`, JSON.stringify({ track, palette, expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, waiting, avatarCommands: avatar?.commands?.length ?? 0, musicVisible: music.visible, artworkVisible: music.artworkVisible }));
           lastSnapshot = now;
         }
         for (let i = tasks.length - 1;i >= 0; i--)
           if (!tasks[i].task.isRunning)
             tasks.splice(i, 1);
-        const animating = reveal.value !== (expanded ? 1 : 0) || materialReveal.value !== (expanded ? 1 : 0);
+        const animating = boardAnimating || reveal.value !== (expanded ? 1 : 0) || materialReveal.value !== (expanded ? 1 : 0);
         const event = app.nextEventMatchingMaskUntilDateInModeDequeue(2 ** 41 - 1, $.NSDate.dateWithTimeIntervalSinceNow(1 / (animating && !reduced ? 60 : 30)), $.NSDefaultRunLoopMode, true);
-        if (event && !event.isNil())
+        if (event && !event.isNil() && !board.handleEvent(event))
           app.sendEvent(event);
         app.updateWindows;
       }
     } finally {
+      board.close();
       stop(awakeTask);
       tasks.forEach((result) => stop(result.task));
       write(`${directory}/palette`, "");

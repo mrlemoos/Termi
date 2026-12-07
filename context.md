@@ -15,3 +15,5 @@ Small repo: describe purpose, boundaries and validation here. Split only when in
 - [Stacked tab columns](docs/specs/stacked-tab-columns.md)
 
 Completed changes retain durable rationale through ADRs. No automatic deletion.
+
+Companion session presentation and terminal-input limits: [ADR 0003](docs/adr/0003-glass-session-panel.md). Earlier rationale remains in [ADR 0002](docs/adr/0002-companion-session-actions.md).

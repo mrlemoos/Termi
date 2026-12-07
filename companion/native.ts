@@ -4,6 +4,8 @@ import { artworkPalette, caffeinateArguments, defaultPalette, musicPresentation,
 import { readMedia } from './media';
 import { advanceReveal, agentStatusLayout, islandAnchor, islandGeometry, type Rect } from './island';
 import { activeTask, elapsedTask, parseTasks, reconcileTasks, type TaskClock, type TaskSnapshot } from './tasks';
+import { freshSessions, parseSessions, spokenUpdates, type Sessions } from './sessions';
+import { createSessionBoard } from './board';
 
 declare const ObjC: any;
 declare const $: any;
@@ -39,6 +41,9 @@ export function run(argv: string[]): void {
   let artworkStarted = 0;
   let lastPoll = 0;
   let lastTaskPoll = 0;
+  let sessionSnapshot: Sessions | undefined;
+  let speechTask: any;
+  let pendingSpeech = '';
   let taskAgeSeeded = false;
   let measuredDuration = '';
   let timerTextWidth = 0;
@@ -72,9 +77,10 @@ export function run(argv: string[]): void {
   let testStage = 0;
   let testButton = 0;
   let testStarted = 0;
+  let boardTested = false;
   const selfTest = argv.includes('--self-test');
   // Screenshot review windows must not outlive the review session indefinitely.
-  const reviewDeadline = argv.includes('--review') ? Date.now() + 60_000 : Infinity;
+  const reviewDeadline = argv.includes('--review') ? Date.now() + (argv.includes('--recording-preview') ? 600_000 : 60_000) : Infinity;
   const tasks: any[] = [];
   const font = $.NSFont.systemFontOfSizeWeight(12, $.NSFontWeightRegular);
   const colour = (rgb: RGB, alpha = 1) => $.NSColor.colorWithCalibratedRedGreenBlueAlpha(
@@ -95,6 +101,7 @@ export function run(argv: string[]): void {
   };
   const text = (result: any) => ObjC.unwrap($.NSString.alloc.initWithDataEncoding(
     result.pipe.fileHandleForReading.readDataToEndOfFile, $.NSUTF8StringEncoding));
+  const board = createSessionBoard(action => write(`${directory}/action`, JSON.stringify(action)));
 
   ObjC.registerSubclass({
     name: 'TermiCompanionActions', superclass: 'NSObject', methods: {
@@ -118,6 +125,10 @@ export function run(argv: string[]): void {
             }
           } else if (action === 30) pinned = !pinned;
           else if (action === 31) stopped = true;
+          else if (action === 32) board.show({
+            centre: Number(panel.frame.origin.x) + Number(panel.frame.size.width) / 2,
+            top: Number(panel.frame.origin.y),
+          });
         } catch (error) { status = String(error); }
       } },
     },
@@ -148,10 +159,18 @@ export function run(argv: string[]): void {
           gradientKey = key;
         }
         gradient.drawInRectAngle(bounds, 25 + Math.sin(phase) * 70);
+        if ($.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency
+          || $.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast) {
+          $.NSColor.blackColor.setFill;
+          path.fill;
+        }
         if (cameraWidth > 0) {
           $.NSColor.blackColor.setFill;
           $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius(
             $.NSMakeRect((panelWidth - cameraWidth) / 2, height - contentTop, cameraWidth, contentTop + 10), 10, 10).fill;
+        }
+        if ($.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast) {
+          $.NSColor.whiteColor.setStroke; path.lineWidth = 1; path.stroke;
         }
         } catch (error) {
           if (drawingError !== String(error)) console.log('termi companion drawing: ' + String(error));
@@ -267,6 +286,9 @@ export function run(argv: string[]): void {
   taskTimer.font = $.NSFont.monospacedDigitSystemFontOfSizeWeight(11, $.NSFontWeightMedium);
   taskTimer.alignment = $.NSTextAlignmentCenter;
   taskTimer.toolTip = 'Agent task elapsed time';
+  const waitingButton = button('', 32, 'Review agents that need your input');
+  waitingButton.font = taskTimer.font;
+  waitingButton.alignment = $.NSTextAlignmentCenter;
   const timerAttributes = $.NSMutableDictionary.dictionary;
   timerAttributes.setObjectForKey(taskTimer.font, $.NSFontAttributeName);
   const agentAvatar = $.TermiAgentAvatar.alloc.initWithFrame($.NSMakeRect(0, 0, 32, 22));
@@ -283,6 +305,8 @@ export function run(argv: string[]): void {
   const next = button('', 12, 'Next track', 'forward.end.fill');
   const pin = button('', 30, 'Keep panel expanded', 'pin');
   const quit = button('', 31, 'Hide companion until Termi restarts', 'xmark');
+  const sessionsButton = button('agents', 32, 'Inspect agent sessions and permissions');
+  sessionsButton.font = $.NSFont.monospacedSystemFontOfSizeWeight(11, $.NSFontWeightRegular);
   const playImage = symbolImage('play.fill', 'Play', 20);
   const pauseImage = symbolImage('pause.fill', 'Pause', 20);
   const pinImage = symbolImage('pin', 'Keep panel expanded', 12);
@@ -397,6 +421,25 @@ end timeout`]);
       if (argv.includes('--self-test-motion') && motionStarted === 0) motionStarted = now;
       if (now - lastTaskPoll > 250) {
         try {
+          const data = $.NSString.stringWithContentsOfFileEncodingError(`${directory}/sessions`, $.NSUTF8StringEncoding, null);
+          const next = parseSessions(data && !data.isNil() ? ObjC.unwrap(data) : '{}');
+          if (!freshSessions(next, now)) throw new Error('Stale sessions');
+          if (next.speech) {
+            const updates = spokenUpdates(sessionSnapshot, next);
+            if (updates.length) pendingSpeech = updates.slice(0, 3).join(' ').slice(0, 320);
+          } else { pendingSpeech = ''; stop(speechTask); speechTask = undefined; }
+          sessionSnapshot = next;
+          board.update(next);
+          const result = $.NSString.stringWithContentsOfFileEncodingError(`${directory}/action-result`, $.NSUTF8StringEncoding, null);
+          if (result && !result.isNil()) board.result(JSON.parse(ObjC.unwrap(result)));
+        } catch {
+          sessionSnapshot = undefined;
+          pendingSpeech = '';
+          stop(speechTask);
+          speechTask = undefined;
+          board.update({ updated: 0, sessions: [] });
+        }
+        try {
           const data = $.NSString.stringWithContentsOfFileEncodingError(`${directory}/tasks`, $.NSUTF8StringEncoding, null);
           taskSnapshot = parseTasks(data && !data.isNil() ? ObjC.unwrap(data) : '');
           taskClocks = reconcileTasks(taskClocks, taskSnapshot, now);
@@ -408,15 +451,66 @@ end timeout`]);
         } catch { taskClocks = new Map(); }
         lastTaskPoll = now;
       }
+      if (argv.includes('--self-test-sessions') && !boardTested && sessionSnapshot) {
+        const fixture = sessionSnapshot;
+        board.show();
+        const key = (code: number, modifiers = 0, characters = '') => $.NSEvent.keyEventWithTypeLocationModifierFlagsTimestampWindowNumberContextCharactersCharactersIgnoringModifiersIsARepeatKeyCode(
+          $.NSEventTypeKeyDown, $.NSMakePoint(0, 0), modifiers,
+          $.NSProcessInfo.processInfo.systemUptime, $.NSApp.keyWindow.windowNumber, null, characters, characters, false, code);
+        board.tick(now + 80, false);
+        const appearing = board.smokeState().alpha;
+        if (!(appearing > 0 && appearing < 1)) throw new Error('Board entrance did not spring from its current value');
+        board.handleEvent(key(53));
+        board.tick(now + 96, false);
+        if (Math.abs(board.smokeState().alpha - appearing) > 0.3) throw new Error('Interrupted board entrance jumped');
+        board.show();
+        board.tick(now + 112, true);
+        if (board.smokeState().alpha !== 1) throw new Error('Reduce Motion must present board without travel');
+        if (!board.smokeState().previousHidden) throw new Error('One session must not show pagination');
+        board.handleEvent(key(125));
+        if (board.smokeState().selected !== fixture.sessions[0].id) throw new Error('Arrow keys did not select a session');
+        const focusBefore = board.smokeState().focused;
+        board.handleEvent(key(48));
+        if (board.smokeState().focused === focusBefore) throw new Error('Tab did not move keyboard focus');
+        board.smokeSelect(0);
+        if (!board.smokeState().allow || !board.smokeState().deny) throw new Error('Permission controls unavailable');
+        board.smokePress(`${directory}/board-pressed.png`);
+        if (!board.handleEvent(key(36, $.NSEventModifierFlagCommand, '\r')) || board.smokeState().allow) throw new Error('Keyboard permission not consumed once');
+        const changed = { ...fixture, sessions: fixture.sessions.map(session => ({ ...session, token: session.token + '-next' })) };
+        board.update(changed);
+        if (board.smokeState().allow) throw new Error('Changed prompt stayed enabled');
+        board.smokeSelect(0);
+        if (!board.smokeState().allow) throw new Error('Review did not enable next prompt');
+        board.update({ ...changed, updated: now - 2000 });
+        if (board.smokeState().allow || board.smokeState().deny) throw new Error('Stale connection stayed enabled');
+        board.update(changed);
+        board.smokeSelect(0);
+        board.snapshot(`${directory}/board.png`);
+        board.update({ ...changed, sessions: Array.from({ length: 8 }, (_, i) => ({ ...changed.sessions[0], id: String(i + 1), label: `Session ${i + 1}` })) });
+        if (board.smokeState().previousHidden) throw new Error('Multiple pages must expose navigation');
+        board.handleEvent(key(53));
+        board.tick(now + 128, true);
+        if (board.smokeState().visible) throw new Error('Escape did not dismiss board with Reduce Motion');
+        write(`${directory}/sessions-smoke-test`, 'native selection, keyboard focus, approvals, stale guards, pagination, interruptible motion and Reduce Motion: passed');
+        boardTested = true;
+        stopped = true;
+      }
+      if (pendingSpeech && !speechTask?.isRunning) {
+        speechTask = launch('/usr/bin/say', ['--', pendingSpeech]).task;
+        pendingSpeech = '';
+      }
       const taskDuration = elapsedTask(activeTask(taskClocks, taskSnapshot.active), now);
-      if (taskDuration !== measuredDuration) {
-        timerTextWidth = Number($(taskDuration).sizeWithAttributes(timerAttributes).width);
-        measuredDuration = taskDuration;
+      const waiting = sessionSnapshot?.sessions.filter(session => session.state === 'waiting').length ?? 0;
+      const compactStatus = waiting ? `! ${waiting}` : taskDuration;
+      if (compactStatus !== measuredDuration) {
+        timerTextWidth = Number($(compactStatus).sizeWithAttributes(timerAttributes).width);
+        measuredDuration = compactStatus;
       }
       const music = musicPresentation(track, hasArtwork);
-      const geometryOptions = { music: music.visible, activity: music.visible || Boolean(taskDuration) || Boolean(awake),
-        statusWidth: taskDuration ? agentStatusLayout(352, timerTextWidth, 0, 0).requiredWing : 0,
-        statusHeight: taskDuration ? 26 : 0 };
+      const hasSessions = Boolean(sessionSnapshot?.sessions.length);
+      const geometryOptions = { music: music.visible, sessions: hasSessions, activity: music.visible || Boolean(taskDuration) || Boolean(awake) || hasSessions,
+        statusWidth: compactStatus ? agentStatusLayout(352, timerTextWidth, 0, 0).requiredWing : 0,
+        statusHeight: compactStatus ? 26 : 0 };
       if (taskDuration) {
         try {
           const data = $.NSString.stringWithContentsOfFileEncodingError(`${directory}/avatar`, $.NSUTF8StringEncoding, null);
@@ -446,7 +540,7 @@ end timeout`]);
         && Number(pointer.y) >= current.y && Number(pointer.y) <= anchor.top) {
         hoverUntil = now + 350;
       }
-      expanded = pinned || now < hoverUntil;
+      expanded = pinned || board.isVisible() || now < hoverUntil;
       if (motionStarted) expanded = now - motionStarted >= 200 && now - motionStarted < 1600;
       const dt = (now - lastFrame) / 1000;
       lastFrame = now;
@@ -475,6 +569,8 @@ end timeout`]);
         surface.frame = $.NSMakeRect(0, 0, panelWidth, height);
         lastWindowFrame = windowFrame;
       }
+      board.anchor({ centre: geometry.x + panelWidth / 2, top: geometry.y });
+      const boardAnimating = board.tick(now, reduced);
       const draw = `${windowFrame}:${reveal.value.toFixed(3)}:${materialReveal.value.toFixed(3)}:${Math.floor(now / 1000)}:${paletteWire(track, palette)}`;
       if (draw !== lastDraw || (expanded && track?.playing && !reduced)) {
         if (hasLiquidGlass) material.cornerRadius = 14 + 14 * reveal.value;
@@ -494,7 +590,7 @@ end timeout`]);
       pin.image = pinned ? pinnedImage : pinImage;
       pin.toolTip = awake ? `Caffeinate ${remaining(awake, now)}. Click to pin panel.` : 'Keep panel expanded';
       textValue(compactAwake, awake?.until === null ? 'awake' : remaining(awake, now));
-      compactAwake.hidden = !awake || Boolean(taskDuration);
+      compactAwake.hidden = !awake || Boolean(compactStatus);
       compactAwake.toolTip = 'Caffeinate remaining time';
       frame(cover, 20, 12, 48, 48);
       frame(title, 84, 16, 208, 21);
@@ -507,8 +603,12 @@ end timeout`]);
       frame(awakeLabel, 20, music.visible ? 122 : 18, 280, 18);
       awakeButtons.forEach((b, i) => frame(b, 12 + i * 58, music.visible ? 145 : 46, 54, 28));
       frame(quit, 306, music.visible ? 145 : 46, 34, 28);
+      frame(sessionsButton, 20, music.visible ? 190 : 88, 312, 24);
+      sessionsButton.title = `agents ${sessionSnapshot?.sessions.length ?? 0}${waiting ? `  ! ${waiting} waiting` : ''}`;
       const contentOpacity = Math.max(0, Math.min(1, (reveal.value - 0.3) / 0.6));
       detailed.forEach(view => { view.hidden = contentOpacity === 0; view.alphaValue = contentOpacity; });
+      sessionsButton.hidden = !hasSessions || contentOpacity === 0;
+      sessionsButton.alphaValue = contentOpacity;
       pin.hidden = contentOpacity === 0;
       title.hidden = !music.visible || (anchor.notchHeight > 0 && contentOpacity === 0);
       title.alphaValue = pin.alphaValue = anchor.notchHeight > 0 ? contentOpacity : 1;
@@ -522,7 +622,7 @@ end timeout`]);
         position(compactAwake, panelWidth - 52, height - (anchor.notchHeight + 18) / 2, 44, 18);
         compactAwake.alphaValue = 1 - reveal.value;
         position(compactMusic, panelWidth - 36, height - (anchor.notchHeight + 18) / 2, 18, 18);
-        compactMusic.hidden = Boolean(awake) || Boolean(taskDuration) || !track?.playing || reveal.value > 0.9;
+        compactMusic.hidden = Boolean(awake) || Boolean(compactStatus) || !track?.playing || reveal.value > 0.9;
         compactMusic.alphaValue = 1 - reveal.value;
       } else {
         position(compactAwake, panelWidth - 62, height - 31, 56, 18);
@@ -531,7 +631,7 @@ end timeout`]);
         const progress = reveal.value;
         const status = agentStatusLayout(panelWidth, timerTextWidth, 0, progress);
         const compactTitleX = music.artworkVisible ? 44 : 16;
-        const right = taskDuration ? status.avatarX - 8 : awake ? panelWidth - 86 : panelWidth - 12;
+        const right = compactStatus ? status.avatarX - 8 : awake ? panelWidth - 86 : panelWidth - 12;
         const titleX = compactTitleX + (84 + contentShift - compactTitleX) * progress;
         const titleWidth = Math.max(0, right - compactTitleX) * (1 - progress) + 208 * progress;
         position(title, titleX, height - contentTop - (13 + 3 * progress) - 21, titleWidth, 21);
@@ -540,10 +640,14 @@ end timeout`]);
           height - contentTop - (8 + 4 * progress) - coverSize, coverSize, coverSize);
       }
       textValue(taskTimer, taskDuration);
-      taskTimer.hidden = !taskDuration;
-      agentAvatar.hidden = !taskDuration || !avatar;
+      taskTimer.hidden = !taskDuration || waiting > 0;
+      waitingButton.hidden = waiting === 0;
+      waitingButton.title = compactStatus;
+      waitingButton.setAccessibilityLabel(`${waiting} agents need your input. Open agent sessions.`);
+      agentAvatar.hidden = !taskDuration || !avatar || waiting > 0;
       const statusLayout = agentStatusLayout(panelWidth, timerTextWidth, anchor.notchHeight, reveal.value);
       position(taskTimer, statusLayout.timerX, height - statusLayout.top - 18, statusLayout.timerWidth, 18);
+      position(waitingButton, statusLayout.timerX - 4, height - statusLayout.top - 23, statusLayout.timerWidth + 8, 28);
       position(agentAvatar, statusLayout.avatarX, height - statusLayout.top - 20, 32, 22);
       agentAvatar.needsDisplay = Boolean(taskDuration);
       previous.enabled = play.enabled = next.enabled = Boolean(track);
@@ -616,20 +720,21 @@ end timeout`]);
         material.cacheDisplayInRectToBitmapImageRep(material.bounds, bitmap);
         bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary)
           .writeToFileAtomically(`${directory}/panel.png`, true);
-        write(`${directory}/state.json`, JSON.stringify({ track, palette, expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, avatarCommands: avatar?.commands?.length ?? 0, musicVisible: music.visible, artworkVisible: music.artworkVisible }));
+        write(`${directory}/state.json`, JSON.stringify({ track, palette, expanded, height, hasLiquidGlass, anchor, geometry, nativeFrame: panel.frame, reveal: reveal.value, taskDuration, waiting, avatarCommands: avatar?.commands?.length ?? 0, musicVisible: music.visible, artworkVisible: music.artworkVisible }));
         lastSnapshot = now;
       }
       // Reap completed child handles so long sessions do not retain every poll.
       for (let i = tasks.length - 1; i >= 0; i--) if (!tasks[i].task.isRunning) tasks.splice(i, 1);
-      const animating = reveal.value !== (expanded ? 1 : 0) || materialReveal.value !== (expanded ? 1 : 0);
+      const animating = boardAnimating || reveal.value !== (expanded ? 1 : 0) || materialReveal.value !== (expanded ? 1 : 0);
       // NSEventMaskAny is UINT64_MAX, which JXA rounds past the integer limit.
       // Bits 0 through 40 cover AppKit's defined event types and remain exact in JavaScript.
       const event = app.nextEventMatchingMaskUntilDateInModeDequeue(2 ** 41 - 1,
         $.NSDate.dateWithTimeIntervalSinceNow(1 / (animating && !reduced ? 60 : 30)), $.NSDefaultRunLoopMode, true);
-      if (event && !event.isNil()) app.sendEvent(event);
+      if (event && !event.isNil() && !board.handleEvent(event)) app.sendEvent(event);
       app.updateWindows;
     }
   } finally {
+    board.close();
     stop(awakeTask);
     tasks.forEach(result => stop(result.task));
     write(`${directory}/palette`, '');

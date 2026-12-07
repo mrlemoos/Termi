@@ -45,6 +45,20 @@ With `translucent light` set to `wave`, Termi uses the playing album's colours. 
 
 The close button hides the companion until Termi restarts. To reopen it, toggle `music and caffeinate companion` off and on in ⌘,. That setting also disables the companion persistently.
 
+### Agent sessions and permissions
+
+<p align="center"><a href="assets/agent-sessions.mp4"><img src="assets/agent-sessions.gif" alt="Native Liquid Glass session cards, shell syntax highlighting, and keyboard approval and denial" width="640"></a></p>
+
+[Watch the native preview video](assets/agent-sessions.mp4). Recorded with example sessions; no commands were executed. The GIF and video are silent.
+
+Expand the companion and choose `agents` to inspect sessions across Termi panes. When agents need input, the compact companion shows a clickable `!` count. A Liquid Glass panel shows session cards, progress and focused permission requests. `Open in Termi` returns to the selected pane. The panel fits up to three cards per page, with fewer cards on short displays and previous/next controls when needed. ↑↓ selects sessions, Tab moves between controls, and Esc or ⌘W closes the panel. Arrow keys scroll normally when the requested command has focus.
+
+The panel opens beneath the companion and keeps it expanded until dismissal. It uses native Liquid Glass, SF typography, status badges and a visual-effect fallback on older macOS versions. Its entrance can reverse immediately; Reduce Motion removes travel. Reduce Transparency supplies an opaque surface and Increase Contrast strengthens its outline.
+
+Select a session to review a permission request. Recognised numbered Claude Code and Codex command prompts offer `Allow once` and `Deny`. The card shows the complete extracted command with shell syntax colours in a recessed field, without a terminal transcript or CLI menu. Executables, flags, strings, variables and operators have distinct colours; highlighting never changes the command text. Requests whose command cannot be extracted stay in Termi. With the panel focused, ⌘↵ allows once and ⌘⌫ denies. Responses require the same live screen and foreground process; changed prompts require another selection, and a lost connection disables responses. Screen recognition is conservative and depends on the CLI's wording and layout. There is still a small race between checking a terminal screen and the agent consuming input; this is not a request-ID-based agent API.
+
+Enable `speak agent updates locally` in ⌘, for short completion and input-needed announcements through macOS speech. It starts off. Announcements name the agent and session, stay local and do not read terminal content aloud. Existing sessions are silent at startup; transitions trigger announcements. The board and speech cover agents running inside Termi only.
+
 On macOS, settings includes a CRT filter with curved edges, scanlines, phosphor glow, slight colour fringing and a vignette. The picture sits inside a curved black border; pointer positions follow the distortion. It starts off; space or ←→ toggles it immediately. The choice is saved as `crt=true` or `crt=false`. Glass keeps its transparency inside the picture. CRT uses one extra GPU render pass while enabled, with no animation or continuous repaint. The texture pass follows [Rio's filtering approach](https://rioterm.com/docs/features/retroarch-shaders), using a built-in WGSL shader rather than RetroArch presets.
 
 The first launch asks whether Termi opens on a clean slate or picks up the last close. ⌘, changes that later, on the row `when termi opens`. Pick up reopens each tab in its directory, with the same splits, and continues a claude, codex, grok, or cursor session that was in front. The layout is `~/.config/termi/session`.

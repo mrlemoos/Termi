@@ -1,10 +1,32 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 
 if (process.platform !== 'darwin') throw new Error('Native smoke test requires macOS');
 const directory = await mkdtemp(join(tmpdir(), 'termi-companion-smoke-'));
 try {
+  await writeFile(join(directory, 'sessions'), JSON.stringify({ updated: Date.now(), sessions: [{
+    id: '7', token: '12', agent: 'codex', label: 'API migration', cwd: '/work/api',
+    state: 'waiting', done: false, screen: 'Would you like to run the following command?\n\n  $ bun test\n\n› 1. Yes, proceed (y)\n  2. Yes, and do not ask again (p)\n  3. No, and tell Codex what to do differently (esc)',
+  }] }));
+  const permissions = Bun.spawn(['/usr/bin/osascript', '-l', 'JavaScript',
+    resolve('companion/generated/companion.js'), directory, String(process.pid), '--preview', '--snapshot', '--self-test-sessions'],
+  { stdout: 'inherit', stderr: 'inherit' });
+  const permissionsTimeout = setTimeout(() => permissions.kill(), 15_000);
+  const permissionsCode = await permissions.exited;
+  clearTimeout(permissionsTimeout);
+  if (permissionsCode !== 0) throw new Error(`Session board smoke test exited ${permissionsCode}`);
+  console.log(await readFile(join(directory, 'sessions-smoke-test'), 'utf8'));
+  const response = JSON.parse(await readFile(join(directory, 'action'), 'utf8'));
+  if (response.kind !== 'respond' || response.id !== '7' || response.token !== '12' || response.keys !== '\r') {
+    throw new Error('Keyboard response targeted the wrong pane or choice');
+  }
+  await copyFile(join(directory, 'board.png'), '/private/tmp/termi-session-board.png');
+  await copyFile(join(directory, 'board-pressed.png'), '/private/tmp/termi-session-board-pressed.png');
+  await copyFile(join(directory, 'panel.png'), '/private/tmp/termi-session-notch.png');
+  const companionState = JSON.parse(await readFile(join(directory, 'state.json'), 'utf8'));
+  if (companionState.waiting !== 1) throw new Error('Compact companion lost its waiting indicator');
+  await rm(join(directory, 'sessions'));
   const exportAvatar = Bun.spawn(['cargo', 'test', '--locked', 'companion_uses_the_tab_mascot_and_its_live_animation_phase'], {
     env: { ...process.env, TERMI_AVATAR_FIXTURE: join(directory, 'avatar') }, stdout: 'inherit', stderr: 'inherit',
   });

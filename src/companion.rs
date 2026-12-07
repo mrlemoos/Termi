@@ -14,6 +14,12 @@ pub struct Companion {
     avatar_updated: Instant,
     avatar_context: eframe::egui::Context,
     avatar_wire: String,
+    sessions: String,
+    session_updated: Instant,
+    session_sampled: Instant,
+    revision: u64,
+    consumed: Vec<String>,
+    session_tokens: std::collections::HashMap<u64, (String, String)>,
 }
 
 fn parse_palette(text: &str) -> Option<[[u8; 3]; 3]> {
@@ -47,6 +53,12 @@ impl Companion {
             avatar_updated: Instant::now() - Duration::from_secs(1),
             avatar_context: Default::default(),
             avatar_wire: String::new(),
+            sessions: String::new(),
+            session_updated: Instant::now() - Duration::from_secs(2),
+            session_sampled: Instant::now() - Duration::from_secs(2),
+            revision: 0,
+            consumed: Vec::new(),
+            session_tokens: Default::default(),
         };
         let launch = || -> std::io::Result<Child> {
             std::fs::DirBuilder::new()
@@ -98,6 +110,75 @@ impl Companion {
         if wire != self.tasks && self.write_atomic("tasks", &wire).is_ok() { self.tasks = wire; }
     }
 
+    pub fn publish_sessions(&mut self, tabs: &[crate::term::Tab], speech: bool) {
+        use crate::agent::State;
+        if self.session_sampled.elapsed() < Duration::from_millis(250) { return; }
+        self.session_sampled = Instant::now();
+        self.session_tokens.retain(|id, _| tabs.iter().any(|tab| tab.id == *id && tab.agent.is_some()));
+        let sessions: Vec<_> = tabs.iter().filter_map(|tab| {
+            let agent = tab.agent?;
+            let mut session = serde_json::json!({"id":tab.id.to_string(), "agent":agent.name(),
+                "label":tab.label(), "cwd":tab.cwd.to_string_lossy(), "done":tab.done,
+                "state":match tab.state {State::Working => "working", State::NeedsInput => "waiting", State::Idle => "idle"},
+                "screen": if tab.live_screen() {tab.screen_text()} else {String::new()},
+                "foreground":tab.foreground_id(), "command":tab.cmd});
+            let content = session.to_string();
+            if self.session_tokens.get(&tab.id).is_none_or(|(before, _)| before != &content) {
+                self.revision += 1;
+                self.session_tokens.insert(tab.id, (content, self.revision.to_string()));
+            }
+            session["token"] = self.session_tokens[&tab.id].1.clone().into();
+            Some(session)
+        }).collect();
+        let content = serde_json::json!({"sessions":sessions,"speech":speech}).to_string();
+        if content == self.sessions && self.session_updated.elapsed() < Duration::from_millis(500) { return; }
+        let updated = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        let wire = serde_json::json!({"sessions":sessions,"updated":updated,"speech":speech}).to_string();
+        if self.write_atomic("sessions", &wire).is_ok() {
+            self.sessions = content;
+            self.session_updated = Instant::now();
+        }
+    }
+
+    /// Consume once, then recheck the foreground process and exact live screen before typing.
+    pub fn take_action(&mut self, tabs: &mut [crate::term::Tab]) -> Option<u64> {
+        let path = self.directory.join("action");
+        let text = std::fs::read_to_string(&path).ok()?;
+        std::fs::remove_file(path).ok()?;
+        let action: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let result = self.apply_action(&action, tabs);
+        if action["kind"] == "respond" {
+            let _ = self.write_atomic("action-result", &serde_json::json!({
+                "token":action["token"], "sent":result.is_some()
+            }).to_string());
+        }
+        result.flatten()
+    }
+
+    fn apply_action(&mut self, action: &serde_json::Value, tabs: &mut [crate::term::Tab]) -> Option<Option<u64>> {
+        let id = action["id"].as_str()?.parse::<u64>().ok()?;
+        let tab = tabs.iter_mut().find(|tab| tab.id == id)?;
+        if action["kind"] == "focus" { return Some(Some(id)); }
+        let token = action["token"].as_str()?;
+        if action["kind"] != "respond"
+            || self.consumed.iter().any(|entry| entry == token)
+            || self.session_updated.elapsed() > Duration::from_millis(1500) { return None; }
+        let published: serde_json::Value = serde_json::from_str(&self.sessions).ok()?;
+        let session = published["sessions"].as_array()?.iter().find(|session| session["id"] == id.to_string())?;
+        if session["token"] != token { return None; }
+        tab.poll();
+        let screen = tab.screen_text();
+        if !tab.live_screen() { return None; }
+        let live = serde_json::json!({"id":tab.id.to_string(), "agent":tab.agent.map(|a| a.name()),
+            "foreground":tab.foreground_id(),"command":tab.cmd,"screen":screen,
+            "state":if tab.state == crate::agent::State::NeedsInput {"waiting"} else {"other"}});
+        let keys = response_keys(action, session, &live)?;
+        self.consumed.push(token.to_owned());
+        if self.consumed.len() > 64 { self.consumed.remove(0); }
+        tab.write(keys.as_bytes());
+        Some(None)
+    }
+
     fn write_atomic(&self, name: &str, data: &str) -> std::io::Result<()> {
         let pending = self.directory.join(format!("{name}.pending"));
         std::fs::write(&pending, data)?;
@@ -114,6 +195,21 @@ impl Companion {
         self.avatar_updated = Instant::now();
         if wire != self.avatar_wire && self.write_atomic("avatar", wire).is_ok() { self.avatar_wire = wire.to_owned(); }
     }
+}
+
+fn response_keys<'a>(action: &'a serde_json::Value, published: &serde_json::Value, live: &serde_json::Value) -> Option<&'a str> {
+    let keys = action["keys"].as_str()?;
+    if !valid_response(keys) || live["state"] != "waiting" || action["id"] != live["id"]
+        || action["token"] != published["token"] || action["screen"] != live["screen"]
+        || !["id", "agent", "foreground", "command", "screen"].iter().all(|key| published[key] == live[key]) { return None; }
+    Some(keys)
+}
+
+fn valid_response(keys: &str) -> bool {
+    let Some(movement) = keys.strip_suffix('\r') else { return false; };
+    movement.len() <= 24 && (movement.is_empty()
+        || movement.as_bytes().chunks(3).all(|key| key == b"\x1b[A")
+        || movement.as_bytes().chunks(3).all(|key| key == b"\x1b[B"))
 }
 
 /// Drawing commands come directly from the tab painter, including its animation phase.
@@ -149,6 +245,28 @@ impl Drop for Companion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn response_requires_the_reviewed_pane_process_and_exact_prompt() {
+        let published = serde_json::json!({"id":"7", "token":"12", "agent":"codex", "foreground":123,
+            "command":"codex", "screen":"permission menu", "state":"waiting"});
+        let action = serde_json::json!({"kind":"respond", "id":"7", "token":"12", "screen":"permission menu", "keys":"\u{1b}[B\r"});
+        assert_eq!(response_keys(&action, &published, &published), Some("\u{1b}[B\r"));
+        for (field, value) in [("id", serde_json::json!("8")), ("agent", serde_json::json!("claude")),
+            ("foreground", serde_json::json!(124)), ("command", serde_json::json!("zsh")),
+            ("screen", serde_json::json!("another prompt")), ("state", serde_json::json!("working"))] {
+            let mut live = published.clone();
+            live[field] = value;
+            assert_eq!(response_keys(&action, &published, &live), None, "changed {field}");
+        }
+        let mut stale = action.clone();
+        stale["token"] = "11".into();
+        assert_eq!(response_keys(&stale, &published, &published), None);
+        for keys in ["y", "1\r", "\r\r", "\u{1b}[B\u{1b}[A\r", "rm -rf /\r"] {
+            let mut invalid = action.clone(); invalid["keys"] = keys.into();
+            assert_eq!(response_keys(&invalid, &published, &published), None);
+        }
+    }
 
     #[test]
     fn palette_rejects_partial_out_of_range_and_extra_channels() {

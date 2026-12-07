@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "companion:build": "bun run companion/build.ts",
-    "companion:test": "bun test companion/model.test.ts companion/island.test.ts companion/tasks.test.ts",
+    "companion:test": "bun test companion/model.test.ts companion/island.test.ts companion/tasks.test.ts companion/sessions.test.ts companion/shell.test.ts",
     "companion:smoke": "bun run companion/smoke.ts",
     "typecheck": "tsc --noEmit"
   },
