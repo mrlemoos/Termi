@@ -652,6 +652,7 @@ impl eframe::App for App {
                 if let Some(id) = companion.take_action(&mut self.tabs) {
                     if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
                         self.active = index;
+                        ctx.memory_mut(|memory| memory.request_focus(pane_id(id)));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
@@ -661,13 +662,13 @@ impl eframe::App for App {
                 let running = self.tabs.get(self.active).filter(|t| t.agent.is_some() && t.state == State::Working)
                     .or_else(|| self.tabs.iter().find(|t| t.agent.is_some() && t.state == State::Working));
                 if companion.needs_avatar() {
-                    let wire = running.and_then(|t| t.agent).map(|agent| {
+                    let wire = running.and_then(|t| t.agent.map(|agent| (t.id, agent))).map(|(id, agent)| {
                         let context = companion.avatar_context();
                         let mut output = context.run_ui(Default::default(), |ui| {
                             let (w,h) = if agent.name() == "claude" { (31.68,14.4) } else { (22.0,22.0) };
                             paint_mascot_at(ui.painter(), Pos2::new((32.0-w)*0.5,(22.0-h)*0.5), w,h,agent,State::Working,false,epoch_ms());
                         });
-                        let wire = companion::avatar_commands(&output.shapes);
+                        let wire = companion::avatar_commands(id, &output.shapes);
                         output.textures_delta.clear();
                         wire
                     }).unwrap_or_default();
@@ -1660,7 +1661,7 @@ mod tests {
                 let mut output = context.run_ui(Default::default(), |ui| {
                     paint_mascot_at(ui.painter(), Pos2::ZERO, 22.0,22.0,agent,State::Working,false,now);
                 });
-                let wire = companion::avatar_commands(&output.shapes);
+                let wire = companion::avatar_commands(1, &output.shapes);
                 output.textures_delta.clear();
                 wire
             };

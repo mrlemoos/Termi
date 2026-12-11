@@ -226,8 +226,15 @@
     return result;
   }
   function activeTask(clocks, active) {
-    const selected = active === undefined ? undefined : clocks.get(active);
-    return selected?.since != null ? selected : [...clocks.values()].find((clock) => clock.since !== null);
+    if (active !== undefined) {
+      const clock = clocks.get(active);
+      if (clock?.since != null)
+        return [active, clock];
+    }
+    for (const entry of clocks) {
+      if (entry[1].since !== null)
+        return entry;
+    }
   }
   function elapsedTask(clock, now) {
     if (!clock || clock.since === null)
@@ -1010,6 +1017,7 @@ function run() { return readMedia(''); }`);
     let taskClocks = new Map;
     let taskSnapshot = { states: new Map };
     let avatar;
+    let avatarTarget;
     let avatarError = "";
     let lastWire = "initial";
     let status = "No music playing";
@@ -1062,7 +1070,8 @@ function run() { return readMedia(''); }`);
       return handle;
     };
     const text = (result) => ObjC.unwrap($.NSString.alloc.initWithDataEncoding(result.pipe.fileHandleForReading.readDataToEndOfFile, $.NSUTF8StringEncoding));
-    const board = createSessionBoard((action) => write(`${directory}/action`, JSON.stringify(action)));
+    const sendAction = (action) => write(`${directory}/action`, JSON.stringify(action));
+    const board = createSessionBoard(sendAction);
     ObjC.registerSubclass({
       name: "TermiCompanionActions",
       superclass: "NSObject",
@@ -1093,6 +1102,8 @@ function run() { return readMedia(''); }`);
                 centre: Number(panel.frame.origin.x) + Number(panel.frame.size.width) / 2,
                 top: Number(panel.frame.origin.y)
               });
+            else if (action === 33 && avatarTarget !== undefined)
+              sendAction({ kind: "focus", id: avatarTarget });
           } catch (error) {
             status = String(error);
           }
@@ -1152,8 +1163,11 @@ function run() { return readMedia(''); }`);
     });
     ObjC.registerSubclass({
       name: "TermiAgentAvatar",
-      superclass: "NSView",
+      superclass: "NSButton",
       methods: {
+        "acceptsFirstMouse:": { types: ["bool", ["id"]], implementation() {
+          return true;
+        } },
         "drawRect:": { implementation() {
           if (!avatar?.commands)
             return;
@@ -1269,7 +1283,11 @@ function run() { return readMedia(''); }`);
     waitingButton.alignment = $.NSTextAlignmentCenter;
     const timerAttributes = $.NSMutableDictionary.dictionary;
     timerAttributes.setObjectForKey(taskTimer.font, $.NSFontAttributeName);
-    const agentAvatar = $.TermiAgentAvatar.alloc.initWithFrame($.NSMakeRect(0, 0, 32, 22));
+    const agentAvatar = $.TermiAgentAvatar.buttonWithTitleTargetAction("", actions, "act:");
+    agentAvatar.tag = 33;
+    agentAvatar.bordered = false;
+    agentAvatar.toolTip = "Open running agent in Termi";
+    agentAvatar.setAccessibilityLabel("Open running agent in Termi");
     surface.addSubview(agentAvatar);
     const compactMusic = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 0, 18, 18));
     compactMusic.image = symbolImage("waveform", "Music");
@@ -1453,9 +1471,9 @@ end timeout`]);
             taskClocks = reconcileTasks(taskClocks, taskSnapshot, now);
             const age = Number(argv.find((value) => value.startsWith("--task-age="))?.slice("--task-age=".length) ?? 0);
             if (preview && !taskAgeSeeded && Number.isFinite(age) && age > 0 && taskClocks.size > 0) {
-              for (const clock of taskClocks.values())
-                if (clock.since !== null)
-                  clock.since -= age * 1000;
+              for (const clock2 of taskClocks.values())
+                if (clock2.since !== null)
+                  clock2.since -= age * 1000;
               taskAgeSeeded = true;
             }
           } catch {
@@ -1522,7 +1540,8 @@ end timeout`]);
           speechTask = launch("/usr/bin/say", ["--", pendingSpeech]).task;
           pendingSpeech = "";
         }
-        const taskDuration = elapsedTask(activeTask(taskClocks, taskSnapshot.active), now);
+        const [taskId, clock] = activeTask(taskClocks, taskSnapshot.active) ?? [];
+        const taskDuration = elapsedTask(clock, now);
         const waiting = sessionSnapshot?.sessions.filter((session) => session.state === "waiting").length ?? 0;
         const compactStatus = waiting ? `! ${waiting}` : taskDuration;
         if (compactStatus !== measuredDuration) {
@@ -1686,7 +1705,8 @@ end timeout`]);
         waitingButton.hidden = waiting === 0;
         waitingButton.title = compactStatus;
         waitingButton.setAccessibilityLabel(`${waiting} agents need your input. Open agent sessions.`);
-        agentAvatar.hidden = !taskDuration || !avatar || waiting > 0;
+        avatarTarget = taskDuration && avatar?.commands?.length && avatar.id === taskId && waiting === 0 ? taskId : undefined;
+        agentAvatar.hidden = avatarTarget === undefined;
         const statusLayout = agentStatusLayout(panelWidth, timerTextWidth, anchor.notchHeight, reveal.value);
         position(taskTimer, statusLayout.timerX, height - statusLayout.top - 18, statusLayout.timerWidth, 18);
         position(waitingButton, statusLayout.timerX - 4, height - statusLayout.top - 23, statusLayout.timerWidth + 8, 28);
@@ -1723,11 +1743,11 @@ end timeout`]);
         }
         loadArtwork();
         if (selfTest && testStage === 0) {
-          const control = awakeButtons[testButton];
+          const control = testButton === awakeButtons.length ? agentAvatar : awakeButtons[testButton];
           const centre = $.NSMakePoint(Number(control.frame.origin.x) + Number(control.frame.size.width) / 2, Number(control.frame.origin.y) + Number(control.frame.size.height) / 2);
           const hit = material.hitTest(centre);
           if (!hit || !hit.isEqual(control))
-            throw new Error("Caffeinate mouse hit missed button: " + hit);
+            throw new Error("Companion mouse hit missed button: " + hit);
           const click = (type) => $.NSEvent.mouseEventWithTypeLocationModifierFlagsTimestampWindowNumberContextEventNumberClickCountPressure(type, centre, 0, $.NSProcessInfo.processInfo.systemUptime, panel.windowNumber, null, 1, 1, 1);
           app.postEventAtStart(click($.NSEventTypeLeftMouseUp), true);
           app.postEventAtStart(click($.NSEventTypeLeftMouseDown), true);
@@ -1741,7 +1761,7 @@ end timeout`]);
             }
             if (!awakeTask?.isRunning)
               throw new Error("Caffeinate did not stay alive");
-          } else if (awake || awakeTask?.isRunning)
+          } else if (testButton === 4 && (awake || awakeTask?.isRunning))
             throw new Error("Caffeinate off mouse action failed");
           if (argv.some((value) => value.startsWith("--artwork=")) && !palette)
             throw new Error("Artwork extraction failed");
@@ -1754,11 +1774,11 @@ end timeout`]);
           if (argv.includes("--self-test-no-music") && (!cover.hidden || !title.hidden || !artist.hidden || !play.hidden)) {
             throw new Error("Empty playback must not show music controls or placeholders");
           }
-          if (testButton < 4) {
+          if (testButton < 4 || testButton === 4 && argv.includes("--test-agent")) {
             testButton++;
             testStage = 0;
           } else {
-            write(`${directory}/smoke-test`, "native mouse events, all five caffeinate buttons, artwork, agent timer and shared avatar: passed");
+            write(`${directory}/smoke-test`, "native mouse events and all five caffeinate buttons: passed");
             stopped = true;
           }
         }

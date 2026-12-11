@@ -213,7 +213,7 @@ fn valid_response(keys: &str) -> bool {
 }
 
 /// Drawing commands come directly from the tab painter, including its animation phase.
-pub fn avatar_commands(shapes: &[eframe::egui::epaint::ClippedShape]) -> String {
+pub fn avatar_commands(id: u64, shapes: &[eframe::egui::epaint::ClippedShape]) -> String {
     use eframe::egui::Shape;
     use serde_json::json;
     let colour = |c: eframe::egui::Color32| c.to_srgba_unmultiplied();
@@ -229,7 +229,7 @@ pub fn avatar_commands(shapes: &[eframe::egui::epaint::ClippedShape]) -> String 
             "fill":colour(p.fill)})),
         _ => None,
     }).collect();
-    json!({"width":32,"height":22,"commands":commands}).to_string()
+    json!({"id":id.to_string(),"width":32,"height":22,"commands":commands}).to_string()
 }
 
 impl Drop for Companion {

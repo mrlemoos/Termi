@@ -25,9 +25,14 @@ export function reconcileTasks(previous: Map<string, TaskClock>, snapshot: TaskS
   return result;
 }
 
-export function activeTask(clocks: Map<string, TaskClock>, active?: string): TaskClock | undefined {
-  const selected = active === undefined ? undefined : clocks.get(active);
-  return selected?.since != null ? selected : [...clocks.values()].find(clock => clock.since !== null);
+export function activeTask(clocks: Map<string, TaskClock>, active?: string): [string, TaskClock] | undefined {
+  if (active !== undefined) {
+    const clock = clocks.get(active);
+    if (clock?.since != null) return [active, clock];
+  }
+  for (const entry of clocks) {
+    if (entry[1].since !== null) return entry;
+  }
 }
 
 export function elapsedTask(clock: TaskClock | undefined, now: number): string {

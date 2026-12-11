@@ -31,7 +31,8 @@ try {
     env: { ...process.env, TERMI_AVATAR_FIXTURE: join(directory, 'avatar') }, stdout: 'inherit', stderr: 'inherit',
   });
   if (await exportAvatar.exited !== 0) throw new Error('Tab avatar export failed');
-  await writeFile(join(directory, 'tasks'), 'active 1\n1 working\n');
+  await rm(join(directory, 'action'));
+  await writeFile(join(directory, 'tasks'), 'active 2\n1 working\n2 idle\n');
   const child = Bun.spawn(['/usr/bin/osascript', '-l', 'JavaScript',
     resolve('companion/generated/companion.js'), directory, String(process.pid),
     '--preview', '--expanded', '--self-test', '--test-agent', '--task-age=3661', `--artwork=${resolve('assets/termi-icon.png')}`],
@@ -41,6 +42,8 @@ try {
   clearTimeout(timeout);
   if (code !== 0) throw new Error(`Native smoke test exited ${code}`);
   console.log(await readFile(join(directory, 'smoke-test'), 'utf8'));
+  const focus = JSON.parse(await readFile(join(directory, 'action'), 'utf8'));
+  if (focus.kind !== 'focus' || focus.id !== '1') throw new Error('Mascot click missed the running tab');
   const idle = Bun.spawn(['/usr/bin/osascript', '-l', 'JavaScript',
     resolve('companion/generated/companion.js'), directory, String(process.pid),
     '--preview', '--expanded', '--self-test', '--self-test-no-music'], { stdout: 'inherit', stderr: 'inherit' });
