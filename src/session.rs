@@ -170,15 +170,24 @@ pub fn load() -> Option<Snapshot> {
     }
 }
 
-pub fn store(text: &str) {
-    let Some(path) = path() else { return };
+pub fn load_board() -> crate::board::Board {
+    path().and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.lines().find_map(|line| line.strip_prefix("board=")).and_then(crate::board::Board::parse))
+        .unwrap_or_default()
+}
+
+pub fn store(text: &str) -> bool {
+    let Some(path) = path() else { return false };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let tmp = path.with_extension("tmp");
     match std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)) {
-        Ok(()) => {}
-        Err(e) => eprintln!("termi: can't save session: {e}"),
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("termi: can't save session: {e}");
+            false
+        }
     }
 }
 

@@ -35,7 +35,7 @@ fn append(block: &mut Block, style: &Span, text: impl Into<String>) {
     block.spans.push(Span { text: text.into(), ..style.clone() });
 }
 
-fn parse(text: &str) -> Vec<Block> {
+fn parse(text: &str, preserve_line_breaks: bool) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut block = Block::default();
     let mut style = Span::default();
@@ -124,7 +124,7 @@ fn parse(text: &str) -> Vec<Block> {
             }
             Event::Text(s) => append(&mut block, &style, s.into_string()),
             Event::Code(s) => append(&mut block, &Span { code: true, ..style.clone() }, s.into_string()),
-            Event::SoftBreak => append(&mut block, &style, " "),
+            Event::SoftBreak => append(&mut block, &style, if preserve_line_breaks { "\n" } else { " " }),
             Event::HardBreak => append(&mut block, &style, "\n"),
             Event::TaskListMarker(done) => append(&mut block, &style, if done { "[x] " } else { "[ ] " }),
             Event::Rule => { flush(&mut block, &mut blocks); append(&mut block, &style, "────────────────"); flush(&mut block, &mut blocks); }
@@ -137,8 +137,12 @@ fn parse(text: &str) -> Vec<Block> {
 
 /// Returns a clicked destination; the editor decides how to navigate safely.
 pub fn show(ui: &mut egui::Ui, text: &str, font: &FontId) -> Option<String> {
+    show_with_style(ui, text, font, crate::term::foreground(), false)
+}
+
+pub fn show_with_style(ui: &mut egui::Ui, text: &str, font: &FontId, ink: Color32, preserve_line_breaks: bool) -> Option<String> {
     let mut clicked = None;
-    for block in parse(text) {
+    for block in parse(text, preserve_line_breaks) {
         if block.code {
             let code: String = block.spans.iter().map(|s| s.text.as_str()).collect();
             let mut job = code_layout(ui.ctx(), ui.style(), &code, &block.lang, font);
@@ -153,11 +157,12 @@ pub fn show(ui: &mut egui::Ui, text: &str, font: &FontId) -> Option<String> {
         let mut links = Vec::new();
         let mut chars = 0;
         for span in block.spans {
-            let color = if span.link.is_some() { Color32::from_rgb(0x26, 0x8b, 0xd2) } else { crate::term::foreground() };
+            let color = if span.link.is_some() { Color32::from_rgb(0x26, 0x8b, 0xd2) } else { ink };
             let format = TextFormat {
                 font_id: if span.bold { FontId::new(font.size, FontFamily::Name("bold".into())) } else { font.clone() },
                 color,
-                underline: if span.emphasis || span.link.is_some() { Stroke::new(1.0, color) } else { Stroke::NONE },
+                italics: preserve_line_breaks && span.emphasis,
+                underline: if (!preserve_line_breaks && span.emphasis) || span.link.is_some() { Stroke::new(1.0, color) } else { Stroke::NONE },
                 strikethrough: if span.strike { Stroke::new(1.0, color) } else { Stroke::NONE },
                 background: if span.code { Color32::from_white_alpha(12) } else { Color32::TRANSPARENT },
                 ..TextFormat::default()
@@ -266,7 +271,7 @@ mod tests {
 
     #[test]
     fn renders_syntax_and_inert_placeholders() {
-        let blocks = parse("# Heading\n\n**bold** *em* ~~gone~~ [link](next.md)\n\n- [x] task\n\n![cat](https://example.com/cat.png) ![](empty.png)\n\n<div>secret</div>\n\n```rs\nlet x = 1;\n```\n\n| A | Long |\n|---|---|\n| B | C |\n");
+        let blocks = parse("# Heading\n\n**bold** *em* ~~gone~~ [link](next.md)\n\n- [x] task\n\n![cat](https://example.com/cat.png) ![](empty.png)\n\n<div>secret</div>\n\n```rs\nlet x = 1;\n```\n\n| A | Long |\n|---|---|\n| B | C |\n", false);
         let output: String = blocks.iter().flat_map(|b| &b.spans).map(|s| s.text.as_str()).collect();
         assert!(output.contains("Heading"));
         assert!(blocks[0].spans[0].bold);
@@ -282,7 +287,7 @@ mod tests {
 
     #[test]
     fn nested_styles_restore_outer_formatting() {
-        let blocks = parse("# Heading **bold** tail\n\n**outer *inner* outer**\n\n1. first\n2. second\n   - nested\n");
+        let blocks = parse("# Heading **bold** tail\n\n**outer *inner* outer**\n\n1. first\n2. second\n   - nested\n", false);
         assert!(blocks[0].spans.iter().all(|s| s.bold));
         assert!(blocks[1].spans.iter().all(|s| s.bold));
         assert!(!blocks[1].spans.last().unwrap().emphasis);
@@ -308,7 +313,7 @@ mod tests {
 
     #[test]
     fn code_fence_keeps_language_token() {
-        let blocks = parse("```rust\nfn main() {}\n```\n\n    indented\n\n```Bourne Again Shell (bash)\necho hi\n```\n");
+        let blocks = parse("```rust\nfn main() {}\n```\n\n    indented\n\n```Bourne Again Shell (bash)\necho hi\n```\n", false);
         assert!(blocks.iter().any(|b| b.code && b.lang == "rust" && b.spans.iter().any(|s| s.text.contains("fn main"))));
         assert!(blocks.iter().any(|b| b.code && b.lang.is_empty() && b.spans.iter().any(|s| s.text.contains("indented"))));
         assert!(blocks.iter().any(|b| b.lang == "Bourne Again Shell (bash)"));
@@ -327,7 +332,7 @@ mod tests {
 
     #[test]
     fn snippets_cover_every_visible_grammar() {
-        let fenced: std::collections::HashSet<_> = parse(include_str!("../docs/snippets.md")).into_iter().filter(|b| b.code).map(|b| b.lang).collect();
+        let fenced: std::collections::HashSet<_> = parse(include_str!("../docs/snippets.md"), false).into_iter().filter(|b| b.code).map(|b| b.lang).collect();
         for syntax in syntect_settings().ps.syntaxes() {
             if !syntax.hidden {
                 assert!(fenced.contains(&syntax.name), "missing {}", syntax.name);

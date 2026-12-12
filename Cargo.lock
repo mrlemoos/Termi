@@ -3535,6 +3535,7 @@ dependencies = [
  "objc2-user-notifications 0.3.2",
  "pulldown-cmark",
  "raw-window-handle",
+ "serde",
  "serde_json",
  "syntect",
  "two-face",

@@ -17,3 +17,5 @@ Small repo: describe purpose, boundaries and validation here. Split only when in
 Completed changes retain durable rationale through ADRs. No automatic deletion.
 
 Companion session presentation and terminal-input limits: [ADR 0003](docs/adr/0003-glass-session-panel.md). Earlier rationale remains in [ADR 0002](docs/adr/0002-companion-session-actions.md).
+
+Terminal board: [spec](docs/specs/terminal-board.md) and [shared session identity decision](docs/adr/0004-shared-terminal-sessions.md).

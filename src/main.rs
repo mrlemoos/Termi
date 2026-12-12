@@ -1,6 +1,7 @@
 use eframe::egui;
 
 mod agent;
+mod board;
 #[cfg(target_os = "macos")]
 mod companion;
 #[cfg(target_os = "macos")]
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Color32, FontFamily, FontId, Key, Modifiers, Pos2, Sense, vec2};
+use egui::{Color32, FontFamily, FontId, Key, Modifiers, Pos2, Sense, pos2, vec2};
 
 use agent::State;
 use editor::{Editor, Outcome};
@@ -66,6 +67,7 @@ struct App {
     /// One per screen; ⌘n shows the screen holding tab n.
     screens: Vec<Layout>,
     next_id: u64,
+    board: board::Board,
     tree: tree::Tree,
     show_tree: bool,
     /// Keys go to the tree instead of the terminal/editor.
@@ -114,6 +116,7 @@ impl App {
             active: 0,
             screens: Vec::new(),
             next_id: 1,
+            board: session::load_board(),
             tree: Default::default(),
             show_tree: false,
             tree_focus: false,
@@ -138,10 +141,8 @@ impl App {
             }
         }
         if app.tabs.is_empty() && app.settings.resume.is_some() {
+            app.board.retain_panes(&[]);
             app.open_initial(ctx);
-        }
-        if !app.tabs.is_empty() {
-            app.session_saved = session::serialize(&app.snapshot());
         }
         #[cfg(target_os = "macos")]
         {
@@ -172,6 +173,7 @@ impl App {
                 self.tabs.insert(at, tab);
                 self.active = at;
                 self.next_id += 1;
+                self.focus_active(ctx);
             }
             Err(e) => eprintln!("termi: failed to spawn shell: {e}"),
         }
@@ -197,9 +199,10 @@ impl App {
             }
         }
         if self.tabs.is_empty() {
+            self.board.retain_panes(&[]);
             self.open_initial(ctx);
         }
-        self.session_saved = session::serialize(&self.snapshot());
+        self.persist_session();
     }
 
     fn restore(&mut self, ctx: &egui::Context, snap: session::Snapshot) {
@@ -236,6 +239,7 @@ impl App {
             .iter()
             .position(|t| t.id == snap.active)
             .unwrap_or(0);
+        self.board.retain_panes(&alive);
         self.next_id = alive.into_iter().max().unwrap_or(0) + 1;
         self.show_tree = snap.tree && !self.tabs.is_empty();
         if self.tabs.is_empty() {
@@ -269,12 +273,14 @@ impl App {
         if self.settings.resume.is_none() || self.tabs.is_empty() {
             return;
         }
-        let text = session::serialize(&self.snapshot());
+        let mut text = session::serialize(&self.snapshot());
+        text.push_str(&format!("board={}\n", self.board.serialise()));
         if text == self.session_saved {
             return;
         }
-        session::store(&text);
-        self.session_saved = text;
+        if session::store(&text) {
+            self.session_saved = text;
+        }
     }
 
     fn fonts(&self) -> Fonts {
@@ -290,6 +296,13 @@ impl App {
             w: f.glyph_width(&self.fonts().regular, 'M'),
             h: f.row_height(&self.fonts().regular),
         })
+    }
+
+    fn focus_active(&mut self, ctx: &egui::Context) {
+        if let Some(tab) = self.tabs.get(self.active) {
+            self.board.reveal = Some(tab.id);
+            ctx.memory_mut(|memory| memory.request_focus(pane_id(tab.id)));
+        }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -308,6 +321,14 @@ impl App {
             return;
         }
         let cmd = |k| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
+        if cmd(Key::G) {
+            self.board.shown = !self.board.shown;
+            self.tree_focus = false;
+            if let Some(tab) = self.tabs.get(self.active) {
+                ctx.memory_mut(|memory| memory.request_focus(pane_id(tab.id)));
+            }
+            self.board.reveal = None;
+        }
         if cmd(Key::R) {
             self.renaming = Some(self.tabs[self.active].label());
         }
@@ -333,6 +354,7 @@ impl App {
             self.tabs.remove(self.active);
             if let Some(next) = next {
                 self.active = next;
+                self.focus_active(ctx);
             }
         }
         if cmd(Key::Comma) {
@@ -366,6 +388,7 @@ impl App {
         for (i, k) in nums.into_iter().enumerate() {
             if cmd(k) && i < self.tabs.len() {
                 self.active = i;
+                self.focus_active(ctx);
             }
         }
     }
@@ -652,6 +675,7 @@ impl eframe::App for App {
                 if let Some(id) = companion.take_action(&mut self.tabs) {
                     if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
                         self.active = index;
+                        self.board.reveal = Some(id);
                         ctx.memory_mut(|memory| memory.request_focus(pane_id(id)));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -738,7 +762,11 @@ impl eframe::App for App {
         for t in &mut self.tabs {
             t.pump(&ctx);
         }
+        let active_id = self.tabs.get(self.active).map(|tab| tab.id);
         self.tabs.retain(|t| !t.exited);
+        if let Some(index) = self.tabs.iter().position(|tab| Some(tab.id) == active_id) {
+            self.active = index;
+        }
         if self.tabs.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -750,6 +778,7 @@ impl eframe::App for App {
         }
         self.active = self.active.min(self.tabs.len() - 1);
         let alive: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        self.board.retain_panes(&alive);
         self.screens = std::mem::take(&mut self.screens)
             .into_iter()
             .filter_map(|l| l.retain(&|id| alive.contains(&id)))
@@ -824,7 +853,7 @@ impl eframe::App for App {
             })
             .collect();
         let bright = term::theme().light;
-        let hit = egui::Panel::top("tabs")
+        let hit = if self.board.shown { None } else { egui::Panel::top("tabs")
             .exact_size(bar_h)
             .show_separator_line(false)
             .frame(
@@ -842,13 +871,14 @@ impl eframe::App for App {
                     ui, &chips, &columns, &metrics, &tab_font, bright, show, &cwd, &font,
                 )
             })
-            .inner;
+            .inner };
         match hit {
             Some(TabHit::Select(i)) => {
                 if self.renaming.is_some() && i != self.active {
                     self.renaming = None;
                 }
                 self.active = i;
+                self.focus_active(&ctx);
             }
             Some(TabHit::Rename(i)) => {
                 self.active = i;
@@ -926,6 +956,10 @@ impl eframe::App for App {
                 }
                 return;
             }
+            if self.board.shown {
+                self.show_board(ui, &ctx, &cell);
+                return;
+            }
             let area = ui.available_rect_before_wrap();
             let active = self.tabs[self.active].id;
             let si = self.screens.iter().position(|l| l.contains(active));
@@ -937,7 +971,7 @@ impl eframe::App for App {
                 let Some(i) = self.tabs.iter().position(|t| t.id == id) else {
                     continue;
                 };
-                self.terminal(ui, &ctx, &cell, i, r, &ids);
+                self.terminal(ui, &ctx, &cell, i, r, &ids, (1.0, r.size()));
             }
             // ⌘ held: the whole screen grabs the mouse; drag a pane onto another's edge to re-split it there.
             // Without ⌘ the panes keep the mouse for text selection.
@@ -1058,6 +1092,310 @@ impl eframe::App for App {
 }
 
 impl App {
+    fn show_board(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cell: &Cell) {
+        use board::Item;
+
+        let light = term::theme().light;
+        let neutral = |day, night| Color32::from_gray(if light { day } else { night });
+        let ink = neutral(39, 238);
+        let muted = neutral(90, 177);
+        let title_family = FontFamily::Name("tab".into());
+        let area = ui.available_rect_before_wrap();
+        // The window already paints Still or Wave under this transparent canvas.
+        if self.settings.glass == "off" {
+            paint_board_background(ui.painter_at(area), area, light);
+        }
+        let canvas = ui.interact(area, ui.id().with("board-canvas"), Sense::click_and_drag());
+        let command = |key| ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, key));
+        let mut add_note = command(Key::N);
+        let mut fit = command(Key::Num0);
+        canvas.context_menu(|ui| {
+            if ui
+                .add(egui::Button::new("New Note").shortcut_text("⌘N"))
+                .clicked()
+            {
+                add_note = true;
+                ui.close();
+            }
+            if ui
+                .add(egui::Button::new("Fit All").shortcut_text("⌘0"))
+                .clicked()
+            {
+                fit = true;
+                ui.close();
+            }
+            if ui
+                .add(egui::Button::new("Split View").shortcut_text("⌘G"))
+                .clicked()
+            {
+                self.board.shown = false;
+                self.focus_active(ctx);
+                ui.close();
+            }
+        });
+        let entering = self.board.items().is_empty();
+        let mut added = false;
+        for tab in &self.tabs {
+            added |=
+                self.board
+                    .place_pane(tab.id, area, !entering && self.board.reveal == Some(tab.id));
+        }
+        let mut edit_note = add_note.then(|| self.board.add_note(area));
+        if let Some(id) = self.board.reveal.take() {
+            let item = Item::Pane(id);
+            if self.board.frame(item).is_some() {
+                if !added {
+                    self.board.reveal_item(item, area);
+                }
+                self.board.raise(item);
+            }
+        }
+        if fit || added || add_note {
+            self.board.fit(area);
+        }
+
+        let title_grab = egui::Rect::from_min_size(area.min, vec2(area.width(), 22.0));
+        let title_grab = ui.interact(title_grab, ui.id().with("board-window-drag"), Sense::drag());
+        if title_grab.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if canvas.dragged() {
+            self.board.pan(canvas.drag_delta());
+        }
+        let (hover, zoom, middle, delta, scroll, alt, pressed) = ctx.input(|i| {
+            (
+                i.pointer.hover_pos().filter(|p| area.contains(*p)),
+                i.zoom_delta(),
+                i.pointer.middle_down(),
+                i.pointer.delta(),
+                i.smooth_scroll_delta(),
+                i.modifiers.alt,
+                i.pointer.primary_pressed(),
+            )
+        });
+        if let Some(pointer) = hover {
+            if middle {
+                self.board.pan(delta);
+            } else if zoom != 1.0 {
+                self.board.zoom_at(area, pointer, zoom);
+            } else if alt && scroll.y != 0.0 {
+                self.board.zoom_at(area, pointer, (scroll.y * 0.005).exp());
+            } else if canvas.hovered() {
+                self.board.pan(scroll);
+            }
+            if pressed
+                && let Some(item) = self.board.items().into_iter().rev().find(|&item| {
+                    self.board
+                        .frame(item)
+                        .is_some_and(|frame| self.board.screen_rect(area, frame).contains(pointer))
+                })
+            {
+                self.board.raise(item);
+            }
+        }
+
+        let origin = self
+            .board
+            .screen_rect(area, board::Frame::new(Pos2::ZERO, egui::Vec2::ZERO))
+            .min;
+        let pitch = (24.0 * self.board.zoom).max(12.0);
+        let dots = ui.painter_at(area);
+        let mut x = area.min.x + (origin.x - area.min.x).rem_euclid(pitch);
+        while x < area.max.x {
+            let mut y = area.min.y + (origin.y - area.min.y).rem_euclid(pitch);
+            while y < area.max.y {
+                dots.circle_filled(pos2(x, y), 0.65, neutral(154, 165).gamma_multiply(0.23));
+                y += pitch;
+            }
+            x += pitch;
+        }
+
+        let ids: Vec<_> = self.tabs.iter().map(|tab| pane_id(tab.id)).collect();
+        let zoom = self.board.zoom;
+        let mut delete_note = None;
+        for item in self.board.items() {
+            let frame = self.board.frame(item).unwrap();
+            let rect = self.board.screen_rect(area, frame);
+            if !area.intersects(rect) {
+                continue;
+            }
+            let is_note = matches!(item, Item::Note(_));
+            let focused = matches!(item, Item::Pane(id) if id == self.tabs[self.active].id);
+            let surface = if is_note {
+                if light {
+                    Color32::from_rgb(255, 247, 215)
+                } else {
+                    Color32::from_rgb(60, 53, 38)
+                }
+            } else {
+                neutral(249, 47)
+            };
+            let edge = if focused {
+                Color32::from_rgb(75, 141, 249)
+            } else {
+                neutral(206, 80)
+            };
+            let shadow = egui::epaint::Shadow {
+                offset: [0, 5],
+                blur: 15,
+                spread: 0,
+                color: Color32::from_black_alpha(if light { 40 } else { 100 }),
+            };
+            let radius = (12.0 * zoom).round() as u8;
+            let painter = ui.painter_at(area);
+            painter.add(shadow.as_shape(rect, radius));
+            painter.rect(
+                rect,
+                radius,
+                surface,
+                egui::Stroke::new(1.0, edge),
+                egui::StrokeKind::Inside,
+            );
+
+            let mut card = ui.new_child(egui::UiBuilder::new().id_salt(item).max_rect(rect));
+            card.set_clip_rect(area.intersect(rect));
+            let header_height = 37.0 * zoom;
+            let grip = 12.0 * zoom;
+            let header = egui::Rect::from_min_size(rect.min, vec2(rect.width(), header_height));
+            let mut drag_rect = header;
+            if matches!(item, Item::Note(_)) {
+                drag_rect.max.x -= header_height + 52.0 * zoom;
+            }
+            let drag = card.interact(drag_rect, card.id().with("move"), Sense::click_and_drag());
+            if drag.dragged() {
+                self.board.frame_mut(item).move_by(drag.drag_delta() / zoom);
+            }
+            let resize_rect =
+                egui::Rect::from_min_size(rect.max - vec2(grip, grip), vec2(grip, grip));
+            let resize = card.interact(resize_rect, card.id().with("resize"), Sense::drag());
+            if resize.dragged() {
+                self.board
+                    .frame_mut(item)
+                    .resize_by(resize.drag_delta() / zoom);
+            }
+            let title_font = FontId::new(13.0 * zoom, title_family.clone());
+            let body = egui::Rect::from_min_max(
+                pos2(rect.min.x + 7.0 * zoom, header.max.y),
+                rect.max - vec2(7.0 * zoom, grip),
+            );
+            match item {
+                Item::Pane(id) => {
+                    let i = self.tabs.iter().position(|tab| tab.id == id).unwrap();
+                    if drag.clicked() || drag.drag_started() {
+                        self.active = i;
+                        ctx.memory_mut(|memory| memory.request_focus(pane_id(id)));
+                    }
+                    card.painter().text(
+                        header.left_center() + vec2(14.0 * zoom, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        format!("{}  ·  ⌘{}", self.tabs[i].label(), i + 1),
+                        title_font,
+                        ink,
+                    );
+                    card.painter()
+                        .rect_filled(body, (6.0 * zoom).round() as u8, background());
+                    let logical_size = vec2(frame.width - 14.0, frame.height - 49.0);
+                    self.terminal(&mut card, ctx, cell, i, body, &ids, (zoom, logical_size));
+                }
+                Item::Note(id) => {
+                    card.painter().text(
+                        header.left_center() + vec2(14.0 * zoom, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        "Note",
+                        title_font.clone(),
+                        ink,
+                    );
+                    let editing = self.board.editing_note == Some(id);
+                    let edit_rect = egui::Rect::from_min_max(
+                        pos2(drag_rect.max.x, header.min.y),
+                        pos2(header.max.x - header_height, header.max.y),
+                    );
+                    let toggle = card.put(
+                        edit_rect,
+                        egui::Button::new(egui::RichText::new(if editing { "Done" } else { "Edit" })
+                            .font(title_font.clone()).color(ink)).frame(false),
+                    );
+                    if toggle.clicked() {
+                        if editing {
+                            self.board.editing_note = None;
+                            self.focus_active(ctx);
+                            self.board.reveal = None;
+                        } else {
+                            self.board.edit_note(id);
+                            edit_note = Some(id);
+                        }
+                    }
+                    let close = egui::Rect::from_min_max(pos2(edit_rect.max.x, header.min.y), header.max);
+                    let close_response = card.put(close, egui::Button::new(egui::RichText::new("×")
+                        .font(title_font.clone()).color(muted)).frame(false));
+                    if close_response.on_hover_text("Delete note").clicked() {
+                        delete_note = Some(id);
+                    }
+                    let mut editor = card.new_child(egui::UiBuilder::new().max_rect(body));
+                    editor.set_clip_rect(body.intersect(area));
+                    let edit_id = card.id().with("text");
+                    if edit_note == Some(id) {
+                        ctx.memory_mut(|memory| memory.request_focus(edit_id));
+                    }
+                    let note_font = FontId::new(14.0 * zoom, title_font.family);
+                    if self.board.editing_note == Some(id) {
+                        let text = self.board.note_text(id);
+                        editor.horizontal(|ui| {
+                            for (label, marker, hint) in [
+                                ("B", "**", "Bold"),
+                                ("I", "*", "Italic"),
+                                ("` `", "`", "Inline code"),
+                                ("S", "~~", "Strikethrough"),
+                            ] {
+                                let control = egui::Button::new(egui::RichText::new(label)
+                                    .font(note_font.clone()).color(ink)).frame(false);
+                                if ui.add(control).on_hover_text(hint).clicked() {
+                                    format_note_selection(ctx, edit_id, text, marker);
+                                }
+                            }
+                        });
+                        egui::ScrollArea::vertical().max_height(editor.available_height()).show(
+                            &mut editor,
+                            |ui| {
+                                ui.add(egui::TextEdit::multiline(text).id(edit_id)
+                                    .desired_width(ui.available_width())
+                                    .font(note_font).text_color(ink)
+                                    .hint_text("Write with Markdown…").frame(egui::Frame::NONE));
+                            },
+                        );
+                    } else {
+                        let (text, formatted) = self.board.note_preview(id);
+                        egui::ScrollArea::both().max_height(body.height()).show(&mut editor, |ui| {
+                            if formatted {
+                                if let Some(link) = markdown::show_with_style(ui, text, &note_font, ink, true)
+                                    && (link.starts_with("https://") || link.starts_with("http://"))
+                                {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(link));
+                                }
+                            } else {
+                                ui.label(egui::RichText::new(text).font(note_font).color(ink));
+                            }
+                        });
+                    }
+                }
+            }
+            if resize.hovered() || resize.dragged() {
+                card.painter().line_segment(
+                    [
+                        resize_rect.left_bottom() - vec2(2.0, 3.0),
+                        resize_rect.right_top() - vec2(2.0, 3.0),
+                    ],
+                    egui::Stroke::new(1.0, muted),
+                );
+            }
+            drag.on_hover_cursor(egui::CursorIcon::Grab);
+            resize.on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+        }
+        if let Some(id) = delete_note {
+            self.board.delete_note(id);
+        }
+    }
+
     /// One pane: tab `i` in `rect`. `panes` are the screen's pane ids.
     fn terminal(
         &mut self,
@@ -1067,18 +1405,22 @@ impl App {
         i: usize,
         rect: egui::Rect,
         panes: &[egui::Id],
+        (scale, logical_size): (f32, egui::Vec2),
     ) {
         let resp = ui.interact(rect, pane_id(self.tabs[i].id), Sense::click_and_drag());
         if resp.clicked() || resp.drag_started() {
             self.active = i;
         }
         let pad = 4.0;
-        let origin = rect.min + vec2(4.0, pad);
+        let origin = rect.min + vec2(pad, pad) * scale;
         let is_active = i == self.active;
-        let fonts = self.fonts();
+        let mut fonts = self.fonts();
+        fonts.regular.size *= scale;
+        fonts.bold.size *= scale;
         let tab = &mut self.tabs[i];
-        let (cols, rows) = term::grid_size(rect.size() - vec2(8.0, pad), cell);
+        let (cols, rows) = term::grid_size(logical_size - vec2(8.0, pad), cell);
         tab.resize(cols, rows, cell);
+        let cell = &Cell { w: cell.w * scale, h: cell.h * scale };
 
         // focus follows the active pane, unless something else (not a pane) holds it
         if is_active
@@ -1193,6 +1535,61 @@ impl App {
             );
         }
     }
+}
+
+fn format_note_selection(ctx: &egui::Context, id: egui::Id, text: &mut String, marker: &str) {
+    use egui::TextBuffer;
+    use egui::epaint::text::{CharIndex, cursor::CCursor};
+    use egui::text_selection::CCursorRange;
+
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    let len = CharIndex(text.chars().count());
+    let selected = state.cursor.char_range().map_or(len..len, |cursor| cursor.as_sorted_char_range());
+    let start = selected.start.min(len);
+    let end = selected.end.min(len);
+    text.insert_text(marker, end);
+    let prefix = text.insert_text(marker, start);
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(start + prefix), CCursor::new(end + prefix))));
+    state.store(ctx, id);
+    ctx.memory_mut(|memory| memory.request_focus(id));
+}
+
+fn paint_board_background(painter: egui::Painter, area: egui::Rect, light: bool) {
+    let (base, upper, lower) = if light {
+        (
+            [231.0, 237.0, 248.0],
+            [200.0, 214.0, 245.0],
+            [248.0, 224.0, 214.0],
+        )
+    } else {
+        ([21.0, 25.0, 36.0], [44.0, 59.0, 93.0], [66.0, 44.0, 72.0])
+    };
+    let tint = |point: egui::Vec2, centre: egui::Vec2, radius: f32| {
+        let falloff = (1.0 - (point - centre).length() / radius).clamp(0.0, 1.0);
+        falloff * falloff
+    };
+    const CELLS: u32 = 24;
+    let mut mesh = egui::epaint::Mesh::default();
+    for row in 0..=CELLS {
+        for column in 0..=CELLS {
+            let point = vec2(column as f32, row as f32) / CELLS as f32;
+            let a = tint(point, vec2(0.13, 0.02), 0.88);
+            let b = tint(point, vec2(0.96, 0.94), 0.74);
+            let channel =
+                |i: usize| (base[i] + (upper[i] - base[i]) * a + (lower[i] - base[i]) * b) as u8;
+            mesh.colored_vertex(
+                area.min + area.size() * point,
+                Color32::from_rgb(channel(0), channel(1), channel(2)),
+            );
+            if row < CELLS && column < CELLS {
+                let top = row * (CELLS + 1) + column;
+                let bottom = top + CELLS + 1;
+                mesh.add_triangle(top, top + 1, bottom);
+                mesh.add_triangle(top + 1, bottom + 1, bottom);
+            }
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 fn pane_id(tab: u64) -> egui::Id {
@@ -1651,6 +2048,90 @@ fn paint_grok(painter: &egui::Painter, origin: Pos2, w: f32, h: f32, spin: f32) 
 mod tests {
     use super::*;
 
+    #[test]
+    fn note_formatting_wraps_a_unicode_selection() {
+        use egui::epaint::text::cursor::CCursor;
+        use egui::text_selection::CCursorRange;
+
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("note");
+        let mut state = egui::text_edit::TextEditState::default();
+        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(4))));
+        state.store(&ctx, id);
+        let mut text = String::from("café todo");
+        format_note_selection(&ctx, id, &mut text, "**");
+        assert_eq!(text, "**café** todo");
+    }
+
+    #[test]
+    fn board_header_tracks_pointer_without_moving_camera() {
+        let area = egui::Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let mut board = board::Board::default();
+        let id = board.add_note(area);
+        let item = board::Item::Note(id);
+        let original = board.frame(item).unwrap();
+        let app = App {
+            tabs: Vec::new(),
+            active: 0,
+            screens: Vec::new(),
+            next_id: 1,
+            board,
+            tree: Default::default(),
+            show_tree: false,
+            tree_focus: false,
+            editor: None,
+            settings: Default::default(),
+            settings_open: None,
+            renaming: None,
+            pane_drag: None,
+            lights: None,
+            #[cfg(target_os = "macos")]
+            blur: None,
+            #[cfg(target_os = "macos")]
+            companion: None,
+            scroll_acc: 0.0,
+            last_poll: Instant::now(),
+            welcome: 0,
+            session_saved: String::new(),
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(area.size())
+            .build_ui_state(
+                {
+                    let mut fonts_installed = false;
+                    move |ui, app: &mut App| {
+                        let ctx = ui.ctx().clone();
+                        if !fonts_installed {
+                            install_fonts_at(&ctx, "Meslo", false);
+                            fonts_installed = true;
+                            return;
+                        }
+                        app.show_board(ui, &ctx, &Cell { w: 8.0, h: 16.0 });
+                    }
+                },
+                app,
+            );
+        let grab = pos2(original.x + 30.0, original.y + 18.0);
+        let displacement = vec2(84.0, 48.0);
+        let before = harness.state().board.screen_rect(area, original);
+        harness.hover_at(grab);
+        harness.run();
+        harness.drag_at(grab);
+        harness.run();
+        harness.hover_at(grab + displacement);
+        harness.run();
+        harness.drop_at(grab + displacement);
+        harness.run();
+
+        let board = &harness.state().board;
+        let moved = board.frame(item).unwrap();
+        assert_eq!(
+            pos2(moved.x, moved.y),
+            pos2(original.x, original.y) + displacement
+        );
+        assert_eq!(board.screen_rect(area, original), before);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn companion_uses_the_tab_mascot_and_its_live_animation_phase() {
@@ -2069,7 +2550,7 @@ mod tests {
         let _theme = term::THEME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         term::set_theme("xterm");
         let app = App {
-            tabs: Vec::new(), active: 0, screens: Vec::new(), next_id: 1,
+            tabs: Vec::new(), active: 0, screens: Vec::new(), next_id: 1, board: Default::default(),
             tree: Default::default(), show_tree: false, tree_focus: false, editor: None,
             settings: settings::Settings { crt: true, glass: "off".into(), glass_opacity: 1.0, resume: Some(true), ..Default::default() },
             settings_open: Some(5), renaming: None, pane_drag: None, lights: None,
