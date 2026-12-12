@@ -12,8 +12,12 @@
     "spec",
     "breakdown",
     "find-rc",
-    "layout-shift"
+    "unit-test",
+    "behavioural-test",
+    "e2e-test",
+    "layout-shift",
+    "commit"
   ],
-  "cadence": "batch",
+  "cadence": "one",
   "hooks": true
 }

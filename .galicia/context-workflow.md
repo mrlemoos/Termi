@@ -1,5 +1,13 @@
 # Context bootstrap and decision capture
 
+## Retrieve
+
+For decision questions, start at context.md. Follow the relevant domain map, spec and ADR links. If navigation misses, search headings and lifecycle fields before reading bodies. For example, run `rg -n '^(#|Status:|Superseded-by:|Supersedes:)' <relevant-records>` from the project root. Use project search tools if rg is unavailable. Read the matching section and its evidence first.
+
+Check status and follow explicit supersession links before presenting a decision as current. Check the successor's status and backlink. Track visited paths and stop on cycles. Proposed ADRs cannot establish current policy. Dates and code cannot establish supersession or historical rationale.
+
+Cite repo-relative path and section. Include the supporting passage when useful. For historical questions, cite the decision in force at the time and its successor if relevant. Report missing rationale, broken links, cycles or conflicting records when they prevent a supported answer. Stop once evidence supports the answer. Expand only to resolve a gap or conflict.
+
 ## Bootstrap
 
 Run only when user requests project context bootstrap. Installation scaffolds files; never infer history during setup.
