@@ -29,8 +29,10 @@
 <p align="center">Free and open source · Bring your own agents</p>
 
 <p align="center">
-  <img src="assets/terminal-glass.webp" alt="Termi with a file tree and stacked terminal panes in glass mode" width="900">
+  <img src="assets/terminal-board.webp" alt="Termi board with two terminal panes beside a Markdown release checklist" width="900">
 </p>
+
+<p align="center">Press <kbd>⌘G</kbd> to put your live terminals and Markdown notes on one zoomable board.</p>
 
 <p align="center">Works with Claude Code, Codex, Grok and Cursor CLI.</p>
 
@@ -49,6 +51,10 @@ Open the session board to see what's happening, jump back to a pane or review a 
 The companion can notify you when an agent needs input or finishes. Optional spoken updates use macOS speech and stay on your Mac. Agent accounts, subscriptions and model access are separate.
 
 ## A terminal that stays out of your way
+
+<p align="center">
+  <img src="assets/terminal-glass.webp" alt="Termi with a file tree and stacked terminal panes in glass mode" width="900">
+</p>
 
 Termi puts your shell first. Tabs, split panes and a file tree keep projects organised without filling the window with chrome. Drag a file from the tree into the terminal to insert its `@path`.
 
