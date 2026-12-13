@@ -1,6 +1,6 @@
 cask "termi" do
-  version "0.1.47"
-  sha256 "067f561bab5ff7d8fe122fa325b8e84db5e56f897c314663498e60861629a5cd"
+  version "0.1.48"
+  sha256 "2734dbfd8b03168b4411c217a0f36996220a03cdac961b4d8aeb92056cdf449b"
 
   url "https://github.com/mrlemoos/Termi/releases/download/v#{version}/Termi.zip"
   name "Termi"
