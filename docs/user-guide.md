@@ -25,7 +25,7 @@ Agent notifications use Termi's name and icon. macOS asks for permission when Te
 |-----|--------|
 | ⌘T / ⌘W | new / close tab |
 | ⌘1…⌘9 | jump to tab (the top bar shows them) |
-| ⌘B | file tree. Click a file to open it, drag it onto the terminal to insert `@path` |
+| ⌘B | file tree. Click a file to open it (in nvim when installed, see below), drag it onto the terminal to insert `@path` |
 | ⌘C / ⌘V | copy selection / paste |
 | ⌘, | settings (↑↓ move, space toggle, esc close). Saved to `~/.config/termi/settings` |
 
@@ -62,6 +62,16 @@ Enable `speak agent updates locally` in ⌘, for short completion and input-need
 On macOS, settings includes a CRT filter with curved edges, scanlines, phosphor glow, slight colour fringing and a vignette. The picture sits inside a curved black border; pointer positions follow the distortion. It starts off; space or ←→ toggles it immediately. The choice is saved as `crt=true` or `crt=false`. Glass keeps its transparency inside the picture. CRT uses one extra GPU render pass while enabled, with no animation or continuous repaint. The texture pass follows [Rio's filtering approach](https://rioterm.com/docs/features/retroarch-shaders), using a built-in WGSL shader rather than RetroArch presets.
 
 The first launch asks whether Termi opens on a clean slate or picks up the last close. ⌘, changes that later, on the row `when termi opens`. Pick up reopens each tab in its directory, with the same splits, and continues a claude, codex, grok, or cursor session that was in front. The layout is `~/.config/termi/session`.
+
+### Opening files in nvim
+
+With Neovim installed, files picked in the tree open in nvim, with your tree-sitter highlighting, LSP and keys. Termi looks for `nvim` on `$PATH`, then in Homebrew, MacPorts, Nix, `~/.local/bin` and `~/bin`.
+
+- An nvim running in the active pane gets the file. Otherwise one running in another pane on the screen gets it, and that pane takes focus. Termi talks to nvim's default server socket, so no nvim config is needed. A `:terminal` window, such as an agent running inside nvim, stays open; the file opens in the previous window.
+- With no nvim on the screen, Termi splits the pane and starts `nvim` on the file in the new split's shell. Quitting nvim leaves you at the prompt.
+- Markdown still opens in Termi's reader, for preview and review notes.
+
+Set `open tree files in` to `termi` in ⌘, to always use the built-in editor. Termi also uses it when nvim is not installed, or when the built-in editor has unsaved changes.
 
 ### Editor
 

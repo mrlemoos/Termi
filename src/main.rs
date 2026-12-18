@@ -13,6 +13,7 @@ mod markdown;
 mod menu;
 #[cfg(target_os = "macos")]
 mod notifications;
+mod nvim;
 mod session;
 mod settings;
 mod split;
@@ -296,6 +297,54 @@ impl App {
             w: f.glyph_width(&self.fonts().regular, 'M'),
             h: f.row_height(&self.fonts().regular),
         })
+    }
+
+    /// A file picked in the tree: nvim when it's installed and chosen, else Termi's editor.
+    fn open_file(&mut self, ctx: &egui::Context, p: PathBuf) {
+        let unsaved = self.editor.as_ref().is_some_and(Editor::dirty);
+        if self.settings.editor == "nvim" && nvim::handles(&p) && !unsaved {
+            if let Some(bin) = nvim::binary() {
+                if self.open_in_nvim(ctx, &bin, &p) {
+                    self.editor = None;
+                    return;
+                }
+            }
+        }
+        if let Some(ed) = &mut self.editor {
+            ed.navigate(p);
+            return;
+        }
+        match Editor::open(p) {
+            Ok(ed) => self.editor = Some(ed),
+            Err(e) => eprintln!("termi: {e}"),
+        }
+    }
+
+    /// Reuse an nvim in the active pane, then elsewhere on the screen; else split and start one.
+    fn open_in_nvim(&mut self, ctx: &egui::Context, bin: &Path, p: &Path) -> bool {
+        let Some(active) = self.tabs.get(self.active) else { return false };
+        let screen = self.screens.iter().find(|l| l.contains(active.id));
+        let others = (0..self.tabs.len())
+            .filter(|&i| i != self.active && screen.is_some_and(|l| l.contains(self.tabs[i].id)));
+        let order: Vec<usize> = std::iter::once(self.active).chain(others).collect();
+        for i in order {
+            let pid = self.tabs[i].foreground_id();
+            let Some(sock) = (pid > 0).then(|| nvim::socket(pid)).flatten() else { continue };
+            if nvim::open_remote(bin, &sock, p) {
+                self.active = i;
+                self.focus_active(ctx);
+                return true;
+            }
+        }
+        let cwd = active.cwd.clone();
+        let shown = p.strip_prefix(&cwd).unwrap_or(p).to_path_buf();
+        let before = self.tabs.len();
+        self.new_tab(ctx, cwd, Some(true));
+        if self.tabs.len() == before {
+            return false;
+        }
+        self.tabs[self.active].paste_raw(&nvim::shell_line(bin, &shown));
+        true
     }
 
     fn focus_active(&mut self, ctx: &egui::Context) {
@@ -890,6 +939,7 @@ impl eframe::App for App {
         // ---- tree ----
         if self.show_tree {
             let cwd = self.tabs[self.active].cwd.clone();
+            let mut opened = None;
             egui::Panel::left("tree")
                 .resizable(true)
                 .default_size(260.0)
@@ -909,17 +959,13 @@ impl eframe::App for App {
                         if let Some(tree::Action::Open(p)) =
                             self.tree.show(ui, &cwd, &font, &mut self.tree_focus)
                         {
-                            if let Some(ed) = &mut self.editor {
-                                ed.navigate(p);
-                                return;
-                            }
-                            match Editor::open(p) {
-                                Ok(ed) => self.editor = Some(ed),
-                                Err(e) => eprintln!("termi: {e}"),
-                            }
+                            opened = Some(p);
                         }
                     });
                 });
+            if let Some(p) = opened {
+                self.open_file(&ctx, p);
+            }
         }
 
         let central = egui::CentralPanel::no_frame().show(ui, |ui| {

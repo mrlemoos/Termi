@@ -52,7 +52,7 @@ impl Editor {
         })
     }
 
-    fn dirty(&self) -> bool {
+    pub fn dirty(&self) -> bool {
         self.text != self.saved
     }
 

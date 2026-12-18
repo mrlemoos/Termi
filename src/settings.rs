@@ -27,6 +27,8 @@ pub struct Settings {
     pub shell: String,
     /// `None` until the first launch asks. `Some(true)` reopens the last close.
     pub resume: Option<bool>,
+    /// Where tree files open: "nvim" (when installed) or "termi".
+    pub editor: String,
 }
 
 impl Default for Settings {
@@ -46,6 +48,7 @@ impl Default for Settings {
             theme: term::THEMES[0].name.into(),
             shell: String::new(),
             resume: None,
+            editor: "nvim".into(),
         }
     }
 }
@@ -99,7 +102,12 @@ const ROWS: &[(&str, &str)] = &[
     ("companion", "music and caffeinate companion"),
     #[cfg(target_os = "macos")]
     ("speech", "speak agent updates locally"),
+    ("editor", "open tree files in"),
 ];
+
+/// Last row, so the platform-specific rows above keep their indices.
+const EDITOR: usize = ROWS.len() - 1;
+const EDITORS: [&str; 2] = ["nvim", "termi"];
 
 impl Settings {
     fn get(&self, row: usize) -> String {
@@ -117,6 +125,7 @@ impl Settings {
             9 => self.companion.to_string(),
             #[cfg(target_os = "macos")]
             10 => self.speech.to_string(),
+            EDITOR => self.editor.clone(),
             _ => match self.resume {
                 Some(true) => "true".into(),
                 Some(false) => "false".into(),
@@ -163,6 +172,7 @@ impl Settings {
             },
             #[cfg(target_os = "macos")]
             10 => self.speech = v == "true",
+            EDITOR if EDITORS.contains(&v) => self.editor = v.into(),
             _ => {}
         }
     }
@@ -182,6 +192,7 @@ impl Settings {
                 ))
                 .collect(),
             5 => ["off", "wave", "still"].map(String::from).to_vec(),
+            EDITOR => EDITORS.map(String::from).to_vec(),
             _ => Vec::new(),
         }
     }
@@ -396,11 +407,12 @@ mod tests {
             theme: "gruvbox".into(),
             shell: "/bin/bash".into(),
             resume: Some(true),
+            editor: "termi".into(),
         };
         assert_eq!(
             s.serialize(),
             format!(
-                "notifications=false\nfont_size=18\nfont=Menlo\ntheme=gruvbox\nshell=/bin/bash\nglass=wave\nglass_opacity=0.86\nresume=true\n{}",
+                "notifications=false\nfont_size=18\nfont=Menlo\ntheme=gruvbox\nshell=/bin/bash\nglass=wave\nglass_opacity=0.86\nresume=true\n{}editor=termi\n",
                 if cfg!(target_os = "macos") {
                     "crt=false\ncompanion=true\nspeech=false\n"
                 } else {
@@ -535,6 +547,18 @@ mod tests {
         assert_eq!(s.shown(0), "[ ]");
         assert_eq!(s.shown(2), "‹ Meslo ›");
         assert_eq!(s.shown(4), "‹ /bin/zsh ›");
+    }
+
+    #[test]
+    fn editor_defaults_to_nvim_and_cycles() {
+        assert_eq!(Settings::default().editor, "nvim");
+        assert_eq!(Settings::parse("editor=emacs").editor, "nvim");
+        let mut s = Settings::parse("editor=termi");
+        assert_eq!(s.editor, "termi");
+        s.step(EDITOR, 1);
+        assert_eq!(s.editor, "nvim");
+        s.step(EDITOR, 1);
+        assert_eq!(s.shown(EDITOR), "‹ termi ›");
     }
 
     #[test]
